@@ -286,6 +286,19 @@ function setupCaseFixture(caseRoot: string): {
   return { configPath, ephemeralRoot, fakeSecurityPath, capturedKeychainPath };
 }
 
+function assertExpectedExit(
+  exitCode: number,
+  expectedExit: number,
+  stderrText: string,
+): void {
+  if (exitCode !== expectedExit) {
+    throw new Error(
+      `Expected exit ${String(expectedExit)}, received ${String(exitCode)}. Raw stderr:\n${stderrText}`,
+    );
+  }
+  expect(exitCode, stderrText).toBe(expectedExit);
+}
+
 describe("Chromium loopback HTTPS integration", () => {
   test("mints session cookie, writes compass.session golden vector, wipes ephemeral profile, and prints 0 secret bytes", async () => {
     activeScenario = "happy";
@@ -318,10 +331,7 @@ describe("Chromium loopback HTTPS integration", () => {
     });
 
     const stderrText = stderrLines.join("");
-    expect({ exitCode, stderr: stderrText }).toEqual({
-      exitCode: 0,
-      stderr: stderrText,
-    });
+    assertExpectedExit(exitCode, 0, stderrText);
     expect(JSON.parse(stderrText.trim())).toEqual({
       outcome: "minted",
       code: null,
@@ -409,10 +419,7 @@ describe("Chromium loopback HTTPS integration", () => {
       });
 
       const stderrText = stderrLines.join("");
-      expect({ exitCode, stderr: stderrText }).toEqual({
-        exitCode: expectedExit,
-        stderr: stderrText,
-      });
+      assertExpectedExit(exitCode, expectedExit, stderrText);
       const parsed: unknown = JSON.parse(stderrText.trim());
       expect(parsed).toMatchObject({
         outcome: expectedOutcome,
