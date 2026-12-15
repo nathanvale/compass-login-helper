@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/turbo/schema.json",
+  "ui": "stream",
+  "noUpdateNotifier": true,
+  "agentGuidance": true,
+  "cacheMaxAge": "14d",
+  "cacheMaxSize": "5GB",
+  "globalDependencies": [
+    "bunfig.toml",
+    "bun.lock",
+    "mise.toml",
+    "mise.lock",
+    ".config/mise.toml",
+    ".config/mise.lock",
+    "tsconfig.json",
+    "tsconfig.base.json"
+  ],
+  "globalEnv": ["CI", "NODE_ENV"],
+  "globalPassThroughEnv": [
+    "HOME",
+    "PATH",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "STATE_TEST_DIR",
+    "TEST_RUN_FOLDER",
+    "TEST_RUN_PID"
+  ],
+  "futureFlags": {
+    "affectedUsingTaskInputs": true,
+    "githubActionsRemoteBaseRefFallback": true,
+    "errorsOnlyShowHash": true,
+    "filterUsingTasks": true,
+    "strictTaskEntrypointSelection": true
+  },
+  "tasks": {
+    "build": {
+      "description": "Run this repository's build script when it has one and keep every dist/ output, at any depth. A repository with no build script still hashes the task, so a change to its source marks it affected.",
+      "inputs": ["$TURBO_DEFAULT$", "!tests/**"],
+      "outputs": ["**/dist/**"]
+    },
+    "test": {
+      "description": "Run this repository's tests through its test script, which gives every run a private temp folder and refuses leftovers. Depends on build, so a repository that builds bundles tests its own bundles. Outputs are the lcov coverage file and, under CI, the JUnit report, so a cache hit restores both.",
+      "dependsOn": ["build"],
+      "inputs": ["$TURBO_DEFAULT$"],
+      "outputs": [".coverage/**", ".test-results/**"]
+    }
+  }
+}

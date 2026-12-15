@@ -1,0 +1,13 @@
+extends = "node_modules/agent-gates/config/rumdl-docs.toml"
+
+[global]
+extend-enable = ["MD088"]
+exclude = ["**/node_modules/**", "**/dist/**", "**/CHANGELOG.md", "**/fixtures/**"]
+
+[MD088]
+normalize-dashes = true
+
+[per-file-ignores]
+"AGENTS.md" = ["MD025", "MD034"]
+"CODING_STANDARDS.md" = ["MD057"]
+".changeset/*.md" = ["MD012", "MD065"]

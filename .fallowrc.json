@@ -1,0 +1,207 @@
+{
+  "$schema": "./node_modules/fallow/schema.json",
+  "ignorePatterns": [
+    "config/agent-lint-format.mjs",
+    "config/anti-slop-bindings.mjs",
+    "config/anti-slop-rules.mjs",
+    "config/anti-slop-type-rules.mjs",
+    "config/comment-markers.mjs",
+    "config/expect-rules.mjs",
+    "config/git-environment-rules.mjs",
+    "config/kernel-test-rules.mjs",
+    "config/payload-rules.mjs",
+    "config/platform-rules.mjs",
+    "config/process-runner-only.mjs",
+    "config/rule-docs.mjs",
+    "config/template-rules.mjs",
+    "config/test-api-rules.mjs",
+    "config/test-rules.mjs",
+    "config/value-origin.mjs",
+    "scripts/rewrites/expect-messages.ts",
+    "scripts/check-recorded-health-sizes.ts",
+    "scripts/recorded-health-growth.ts",
+    "scripts/recorded-hit-keys.ts",
+    "scripts/recorded-hits-git.ts",
+    "scripts/recorded-hits-json.ts",
+    "scripts/fallow-health-at-base-settings.ts",
+    "scripts/check-names.ts",
+    "scripts/check-toolchain.ts",
+    "scripts/mise-adapter.ts",
+    "scripts/toolchain-diagnostics.ts",
+    "scripts/toolchain-workflows.ts",
+    "scripts/check-standards-block.ts",
+    "scripts/marked-block.ts",
+    "scripts/glossary.ts",
+    "scripts/glossary-map.ts",
+    "scripts/repository-glossary.ts",
+    "scripts/glossary-additions.ts",
+    "scripts/glossary-ownership.ts",
+    "scripts/name-words.ts",
+    "scripts/name-moves.ts",
+    "scripts/plain-words.ts",
+    "scripts/public-surface.ts",
+    "scripts/public-declarations.ts",
+    "scripts/surface-match.ts",
+    "scripts/staged-texts.ts",
+    "scripts/package-lister.ts",
+    "scripts/kernel-pin.ts",
+    "scripts/repository.ts",
+    "scripts/git-environment.ts",
+    "scripts/process-runner.ts",
+    "scripts/repo-settings.ts",
+    "scripts/repository-settings/fixture-file-seam.ts",
+    "scripts/repository-settings/github-fixture-seam.ts",
+    "scripts/repository-settings/github-seam.ts",
+    "scripts/repository-settings/ruleset-read.ts",
+    "scripts/repository-settings/ruleset-record.ts",
+    "scripts/repository-settings/settings-apply.ts",
+    "scripts/repository-settings/settings-definition.ts",
+    "scripts/repository-settings/settings-drift.ts",
+    "scripts/repository-settings/settings-read.ts",
+    "scripts/repository-settings/settings-refusal.ts",
+    "scripts/repository-settings/workflow-checks.ts"
+  ],
+  "entry": [
+    "tests/cli.test.ts",
+    "tests/support/bounded-wait.ts",
+    "tests/support/loopback-connect-probe.ts",
+    "tests/support/test-run-report.ts"
+  ],
+  "typeAware": {
+    "enabled": true,
+    "projects": ["tsconfig.json"],
+    "require": "complete"
+  },
+  "audit": {
+    "gate": "all",
+    "css": false,
+    "cssDeep": false,
+    "deadCodeBaseline": "recorded-hits/fallow-dead-code.json",
+    "dupesBaseline": "recorded-hits/fallow-duplicates.json",
+    "healthBaseline": "recorded-hits/fallow-health.json",
+    "cacheMaxAgeDays": 7
+  },
+  "health": {
+    "maxFileLines": 500
+  },
+  "rules": {
+    "boundary-violation": "error",
+    "circular-dependencies": "error",
+    "coverage-gaps": "off",
+    "css-broken-reference": "off",
+    "css-dead-surface": "off",
+    "css-duplicate-block": "off",
+    "css-selector-complexity": "off",
+    "css-token-drift": "off",
+    "dev-dependencies-in-production": "error",
+    "duplicate-prop-shape": "off",
+    "dynamic-segment-name-conflict": "off",
+    "empty-catalog-groups": "off",
+    "feature-flags": "off",
+    "invalid-client-export": "off",
+    "misplaced-directive": "off",
+    "mixed-client-server-barrel": "off",
+    "policy-violation": "off",
+    "private-type-leaks": "off",
+    "prop-drilling": "off",
+    "re-export-cycle": "error",
+    "require-suppression-reason": "error",
+    "route-collision": "off",
+    "security-client-server-leak": "off",
+    "security-sink": "off",
+    "stale-suppressions": "error",
+    "test-only-dependencies": "error",
+    "thin-wrapper": "off",
+    "type-only-dependencies": "off",
+    "unlisted-dependencies": "error",
+    "unprovided-injects": "off",
+    "unrendered-components": "off",
+    "unresolved-catalog-references": "off",
+    "unresolved-imports": "error",
+    "unused-catalog-entries": "off",
+    "unused-component-emits": "off",
+    "unused-component-inputs": "off",
+    "unused-component-outputs": "off",
+    "unused-component-props": "off",
+    "unused-dependencies": "error",
+    "unused-exports": "error",
+    "unused-files": "error",
+    "unused-load-data-keys": "off",
+    "unused-server-actions": "off",
+    "unused-store-members": "off",
+    "unused-svelte-events": "off",
+    "unused-types": "error",
+    "deprecated-exports-in-use": "off",
+    "unused-namespace-members": "off",
+    "absent-component-props": "off",
+    "constant-parameters": "off",
+    "unused-effect-layers": "off",
+    "unused-tagged-errors": "off",
+    "unproduced-catch-tags": "off",
+    "complexity-cyclomatic": "error",
+    "complexity-cognitive": "error",
+    "complexity-crap": "off",
+    "complexity-file-lines": "error",
+    "weakened-tests": "error",
+    "added-suppression": "error",
+    "test-only-branch": "off",
+    "diverged-clone-sibling": "off",
+    "added-dependency": "off"
+  },
+  "boundaries": {
+    "zones": [
+      {
+        "name": "entry",
+        "patterns": ["src/cli.ts", "src/commands.ts", "src/commands/**"]
+      },
+      {
+        "name": "rules",
+        "patterns": ["src/**/rules.ts"]
+      },
+      {
+        "name": "shared",
+        "patterns": ["src/shared/**"]
+      },
+      {
+        "name": "subject",
+        "patterns": ["src/*/**"],
+        "autoDiscover": ["src"]
+      },
+      {
+        "name": "flat",
+        "patterns": ["src/**"]
+      }
+    ],
+    "rules": [
+      {
+        "from": "entry",
+        "allow": ["entry", "rules", "shared", "subject", "flat"]
+      },
+      {
+        "from": "flat",
+        "allow": ["flat", "rules"]
+      },
+      {
+        "from": "rules",
+        "allow": ["rules"]
+      },
+      {
+        "from": "shared",
+        "allow": ["rules"]
+      },
+      {
+        "from": "subject",
+        "allow": ["rules", "shared"]
+      }
+    ],
+    "coverage": {
+      "requireAllFiles": true,
+      "allowUnmatched": [
+        "tests/**",
+        "config/**",
+        "eslint.config.mjs",
+        "scripts/**"
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "compass-login-helper",
+  "templateRevision": "9f14b397898fdda494cf5aa84ed25b1cee909435",
+  "templateDirty": false,
+  "sourcePacket": "https://github.com/nathanvale/compass-login-helper",
+  "codingStandardsBlockSha256": "167aae06f313f2cf645794044acf171505ea050ec5eda65b05d82a86cf40e10e",
+  "checkRoutesBlockSha256": "9b017dc7369be1d3a52b1b5f9f274291e56a86c21113414e65ca8fc738015a5a",
+  "namingRoutesBlockSha256": "64f897950c4c421cf0aeb17377bb673bc7d42e544256443c0c2d12a1dc124b70",
+  "upgradeRoutesBlockSha256": "6a05c44891c5219b69cd83f726824f7879d8b2dd6f6044061dbc4384ee19ac60"
+}

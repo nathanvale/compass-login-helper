@@ -1,0 +1,4 @@
+{
+  "about": "Exports in src/ that no production code reaches (only tests use them, or nothing does), recorded when the template added Fallow's production pass to check:static. The pass fails on a new one and on a listed one it no longer finds. Remove an entry in the change that fixes it.",
+  "hits": []
+}

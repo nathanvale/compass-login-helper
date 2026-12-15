@@ -1,0 +1,14 @@
+env = false
+
+[install]
+auto = "disable"
+linker = "isolated"
+minimumReleaseAge = "3d"
+
+[test]
+preload = ["./tests/support/test-run-folder.ts"]
+onlyFailures = true
+coverage = true
+coverageReporter = ["lcov"]
+coverageDir = ".coverage"
+coveragePathIgnorePatterns = ["tests/**"]

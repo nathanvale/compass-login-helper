@@ -1,0 +1,37 @@
+#!/bin/sh
+set -u
+
+hook=${4:-post-checkout}
+from=${1:-}
+
+warn() {
+  echo "$hook: $1. Repair: run bun install --frozen-lockfile in $PWD." >&2
+  exit 0
+}
+
+case $from in
+  *[!0]*)
+    [ "${3:-0}" = 1 ] || exit 0
+    GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 \
+      git diff-tree --quiet "$from" "${2:-HEAD}" -- bun.lock 2>/dev/null
+    case $? in
+      0) exit 0 ;;
+      1) ;;
+      *) warn "could not compare bun.lock between $from and ${2:-HEAD}, so dependencies were not installed" ;;
+    esac
+    ;;
+esac
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+
+bun=
+if command -v mise >/dev/null 2>&1; then
+  bun=$(mise which bun 2>/dev/null </dev/null) || bun=
+fi
+if [ -z "$bun" ] || [ ! -x "$bun" ]; then
+  bun=$(command -v bun) || warn "no bun on PATH or through mise, so dependencies were not installed"
+fi
+
+"$bun" install --frozen-lockfile </dev/null
+status=$?
+[ "$status" -eq 0 ] || warn "bun install --frozen-lockfile exited $status, so node_modules may not match bun.lock"

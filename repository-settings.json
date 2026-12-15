@@ -1,0 +1,59 @@
+{
+  "repository": {
+    "allow_merge_commit": false,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": false,
+    "allow_auto_merge": false,
+    "delete_branch_on_merge": true,
+    "allow_update_branch": false,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
+    "has_wiki": false,
+    "has_projects": false,
+    "secret_scanning": "enabled",
+    "secret_scanning_push_protection": "enabled"
+  },
+  "security": {
+    "vulnerability_alerts": true,
+    "automated_security_fixes": true,
+    "private_vulnerability_reporting": true
+  },
+  "actions": {
+    "default_workflow_permissions": "read",
+    "can_approve_pull_request_reviews": false,
+    "fork_pr_contributor_approval": "all_external_contributors",
+    "artifact_and_log_retention_days": 30
+  },
+  "ruleset": {
+    "name": "main",
+    "target": "branch",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": ["~DEFAULT_BRANCH"],
+        "exclude": []
+      }
+    },
+    "required_status_checks_integration_id": 15368,
+    "strict_required_status_checks_policy": false,
+    "do_not_enforce_on_create": false,
+    "pull_request": {
+      "allowed_merge_methods": ["squash"],
+      "dismiss_stale_reviews_on_push": false,
+      "require_code_owner_review": false,
+      "require_last_push_approval": false,
+      "required_approving_review_count": 0,
+      "required_review_thread_resolution": true,
+      "required_reviewers": []
+    },
+    "copilot_code_review": {
+      "review_draft_pull_requests": false,
+      "review_on_push": false
+    }
+  },
+  "manual_checklist": [
+    "Copilot coding agent firewall: Settings -> Copilot -> Internet access (keep enabled with recommended allowlist).",
+    "Copilot coding agent MCP servers: Settings -> Copilot -> MCP servers (configure explicit tools arrays with read-only tools)."
+  ]
+}
