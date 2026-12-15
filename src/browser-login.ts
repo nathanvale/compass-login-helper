@@ -1,8 +1,20 @@
+import { rmSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContext, Page, Route } from "playwright-core";
+import type { Route } from "playwright-core";
 import { chromium } from "playwright-core";
+import type {
+  BrowserProcess,
+  BrowserSession,
+  BrowserSessionHost,
+  BrowserSessionLoader,
+} from "./browser-session.ts";
+import {
+  readBrowserProcess,
+  signalBrowserProcess,
+  signalBrowserSession,
+} from "./browser-session.ts";
 import type { LoginCredentials } from "./credentials.ts";
 import type { TimeoutMilliseconds } from "./rules.ts";
 import { RedactedSession, redactedSecretText } from "./rules.ts";
@@ -38,6 +50,8 @@ type BrowserLoginRequest = {
   readonly spkiAllowlist?: readonly string[];
   readonly ephemeralRoot?: string;
   readonly shutdownMilliseconds?: number;
+  readonly launchContext?: BrowserSessionLoader;
+  readonly registerSyncCleanup?: (cleanup: () => void) => () => void;
 };
 
 export type BrowserLoginRunner = (
@@ -87,7 +101,7 @@ function cookieMatchesHost(
 }
 
 async function hasVisibleSelector(
-  page: Page,
+  page: BrowserSessionHost,
   selector: string,
 ): Promise<boolean> {
   try {
@@ -100,7 +114,7 @@ async function hasVisibleSelector(
 }
 
 async function resolveFormActionOrigin(
-  page: Page,
+  page: BrowserSessionHost,
   passwordSelector: string,
 ): Promise<string | null> {
   const formLocator = page.locator(`form:has(${passwordSelector})`).first();
@@ -118,25 +132,8 @@ async function resolveFormActionOrigin(
   }
 }
 
-async function closeContextSafely(
-  context: BrowserContext,
-  shutdownMilliseconds: number,
-): Promise<void> {
-  const closeTask = context.close().catch(() => undefined);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, shutdownMilliseconds);
-      void closeTask.then(resolve, resolve);
-    });
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-  await closeTask;
-}
-
 async function inspectPostLoginPage(
-  page: Page,
+  page: BrowserSessionHost,
   credentials: LoginCredentials,
   guard: RouteGuardState,
 ): Promise<BrowserLoginOutcome | null> {
@@ -196,7 +193,7 @@ async function inspectPostLoginPage(
 }
 
 async function extractOriginSession(
-  context: BrowserContext,
+  context: BrowserSession,
   credentials: LoginCredentials,
 ): Promise<BrowserLoginOutcome> {
   const originUrl = new URL(credentials.portalOrigin.value);
@@ -224,11 +221,12 @@ async function extractOriginSession(
 }
 
 async function runPageLoginFlow(
-  context: BrowserContext,
-  page: Page,
+  context: BrowserSession,
+  page: BrowserSessionHost,
   credentials: LoginCredentials,
   guard: RouteGuardState,
   timeoutMilliseconds: number,
+  signal: AbortSignal,
 ): Promise<BrowserLoginOutcome> {
   const allowedOrigin = credentials.portalOrigin.value;
   const loginUrl = `${allowedOrigin}${credentials.loginPath.value}`;
@@ -281,14 +279,32 @@ async function runPageLoginFlow(
     };
   }
 
+  if (signal.aborted) {
+    return {
+      kind: "timeout",
+      detail: "Login aborted before credential fill.",
+    };
+  }
   await page
     .locator(credentials.selectors.usernameInput)
     .first()
     .fill(credentials.username, { timeout: timeoutMilliseconds });
+  if (signal.aborted) {
+    return {
+      kind: "timeout",
+      detail: "Login aborted before password fill.",
+    };
+  }
   await page
     .locator(credentials.selectors.passwordInput)
     .first()
     .fill(credentials.password.reveal(), { timeout: timeoutMilliseconds });
+  if (signal.aborted) {
+    return {
+      kind: "timeout",
+      detail: "Login aborted before login submission.",
+    };
+  }
 
   await Promise.all([
     page
@@ -306,7 +322,7 @@ async function runPageLoginFlow(
 }
 
 function createRouteGuard(
-  page: Page,
+  page: BrowserSessionHost,
   allowedOrigin: string,
   guard: RouteGuardState,
 ): (route: Route) => Promise<void> {
@@ -360,11 +376,16 @@ export async function runPlaywrightLogin(
   );
   await chmod(ephemeralDir, 0o700);
 
-  let context: BrowserContext | undefined;
+  let context: BrowserSession | undefined;
+  let browserProcess: BrowserProcess | null = null;
   let routeHandler: ((route: Route) => Promise<void>) | undefined;
+  const unregisterCleanup = request.registerSyncCleanup?.(() => {
+    signalBrowserProcess(browserProcess, "SIGKILL");
+    rmSync(ephemeralDir, { recursive: true, force: true });
+  });
   const onAbort = (): void => {
     if (context !== undefined)
-      void closeContextSafely(context, shutdownMilliseconds);
+      void signalBrowserSession(context, browserProcess, shutdownMilliseconds);
   };
   request.signal.addEventListener("abort", onAbort, { once: true });
 
@@ -375,16 +396,34 @@ export async function runPlaywrightLogin(
         detail: "Login aborted before browser launch.",
       };
 
-    context = await chromium.launchPersistentContext(ephemeralDir, {
+    const launchContext: BrowserSessionLoader =
+      request.launchContext ??
+      ((userDataDir, options) =>
+        chromium.launchPersistentContext(userDataDir, options));
+    context = await launchContext(ephemeralDir, {
       executablePath: request.chromiumExecutablePath,
       headless: true,
       ignoreHTTPSErrors: false,
+      serviceWorkers: "block",
+      env: {
+        PATH: `${join("/", "usr", "bin")}:${join("/", "bin")}`,
+        HOME: ephemeralDir,
+        TMPDIR: ephemeralDir,
+      },
       args: buildLaunchArgs(request.spkiAllowlist),
       handleSIGINT: false,
       handleSIGTERM: false,
       handleSIGHUP: false,
       timeout: request.timeoutMilliseconds.value,
     });
+    browserProcess = readBrowserProcess(context);
+
+    if (request.signal.aborted) {
+      return {
+        kind: "timeout",
+        detail: "Login aborted during browser launch.",
+      };
+    }
 
     const page = context.pages()[0] ?? (await context.newPage());
     const guard: RouteGuardState = {
@@ -403,6 +442,7 @@ export async function runPlaywrightLogin(
       request.credentials,
       guard,
       request.timeoutMilliseconds.value,
+      request.signal,
     );
   } catch (error) {
     return classifyBrowserError(error, request.signal, secrets);
@@ -411,8 +451,9 @@ export async function runPlaywrightLogin(
     if (context !== undefined) {
       if (routeHandler !== undefined)
         await context.unroute("**/*", routeHandler).catch(() => undefined);
-      await closeContextSafely(context, shutdownMilliseconds);
+      await signalBrowserSession(context, browserProcess, shutdownMilliseconds);
     }
     await rm(ephemeralDir, { recursive: true, force: true });
+    unregisterCleanup?.();
   }
 }

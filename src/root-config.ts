@@ -52,12 +52,20 @@ export type RootLoginConfig = {
   readonly selectors: LoginSelectors;
 };
 
+type AncestorStats = {
+  readonly isDirectory: () => boolean;
+  readonly uid: number;
+  readonly mode: number;
+};
+
 type RootConfigRequest = {
   readonly configPath: string;
   readonly expectedUid: number;
   readonly expectedAclPrincipal?: string;
   readonly rootChainBoundary?: string;
   readonly readAcl?: ReadAcl;
+  readonly lsExecutable?: string;
+  readonly statAncestor?: (path: string) => Promise<AncestorStats>;
   readonly signal: AbortSignal;
 };
 
@@ -196,12 +204,13 @@ async function verifyRootChain(
   targetPath: string,
   expectedUid: number,
   boundary?: string,
+  statAncestor: (path: string) => Promise<AncestorStats> = lstat,
 ): Promise<RuleCheck<true>> {
   const ancestors = ancestorChain(targetPath, boundary);
   for (const dir of ancestors) {
-    let stats;
+    let stats: AncestorStats;
     try {
-      stats = await lstat(dir);
+      stats = await statAncestor(dir);
     } catch {
       return ruleRefusal(
         `Root-chain ancestor directory could not be inspected: ${dir}.`,
@@ -221,52 +230,81 @@ async function verifyRootChain(
   return ruleValue(true);
 }
 
-function parseMacOsAclOutput(stdout: string): readonly AclEntry[] {
-  const entries: AclEntry[] = [];
-  for (const line of stdout.split("\n")) {
-    const match = aclLinePattern.exec(line);
-    if (match === null) continue;
-    const principal = match[1] ?? "";
-    const action = match[2] === "deny" ? "deny" : "allow";
-    const permissions = (match[3] ?? "")
-      .split(",")
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
-    entries.push({ principal, action, permissions });
+const aclPermissionTokenPattern = /^[a-z_]+$/;
+
+function parseMacOsAclLine(line: string): RuleCheck<AclEntry> {
+  const match = aclLinePattern.exec(line);
+  if (match === null || line.includes("inherited")) {
+    return ruleRefusal(
+      "Unrecognized or inherited APFS ACL entry on Root login config.",
+    );
   }
-  return entries;
+  const principal = match[1] ?? "";
+  const action = match[2] === "deny" ? "deny" : "allow";
+  const permissions = (match[3] ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (
+    permissions.length === 0 ||
+    permissions.some(
+      (item) => item === "inherited" || !aclPermissionTokenPattern.test(item),
+    )
+  ) {
+    return ruleRefusal(
+      "Unrecognized or inherited APFS ACL entry on Root login config.",
+    );
+  }
+  return ruleValue({ principal, action, permissions });
 }
 
-const readMacOsAcl: ReadAcl = async (
-  filePath,
-  signal,
-): Promise<RuleCheck<readonly AclEntry[]>> => {
-  try {
-    const result = await runProcessGroup({
-      executable: join("/", "bin", "ls"),
-      args: ["-lde", filePath],
-      env: processGroupEnvironment(),
-      timeoutMilliseconds: 5_000,
-      shutdownMilliseconds: 1_000,
-      outputLimitBytes: 16_384,
-      signal,
-    });
-    if (
-      result.aborted ||
-      result.timedOut ||
-      result.signalCode !== null ||
-      result.exitCode !== 0 ||
-      result.stdoutTruncated ||
-      result.stderrTruncated
-    )
-      return ruleRefusal(
-        "Failed to inspect APFS ACL entries on Root login config.",
-      );
-    return ruleValue(parseMacOsAclOutput(result.stdout));
-  } catch {
-    return ruleRefusal("Failed to invoke ls to inspect APFS ACL entries.");
+function parseMacOsAclOutput(stdout: string): RuleCheck<readonly AclEntry[]> {
+  const nonEmptyLines = stdout
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0);
+  if (nonEmptyLines.length === 0) {
+    return ruleRefusal(
+      "Failed to inspect APFS ACL entries on Root login config.",
+    );
   }
-};
+  const entries: AclEntry[] = [];
+  for (const line of nonEmptyLines.slice(1)) {
+    const parsed = parseMacOsAclLine(line);
+    if (!parsed.ok) return parsed;
+    entries.push(parsed.value);
+  }
+  return ruleValue(entries);
+}
+
+function createMacOsAclReader(lsExecutable: string): ReadAcl {
+  return async (filePath, signal): Promise<RuleCheck<readonly AclEntry[]>> => {
+    try {
+      const result = await runProcessGroup({
+        executable: lsExecutable,
+        args: ["-lde", filePath],
+        env: processGroupEnvironment(),
+        timeoutMilliseconds: 5_000,
+        shutdownMilliseconds: 1_000,
+        outputLimitBytes: 16_384,
+        signal,
+      });
+      if (
+        result.aborted ||
+        result.timedOut ||
+        result.signalCode !== null ||
+        result.exitCode !== 0 ||
+        result.stdoutTruncated ||
+        result.stderrTruncated
+      )
+        return ruleRefusal(
+          "Failed to inspect APFS ACL entries on Root login config.",
+        );
+      return parseMacOsAclOutput(result.stdout);
+    } catch {
+      return ruleRefusal("Failed to invoke ls to inspect APFS ACL entries.");
+    }
+  };
+}
 
 function verifyAclEntries(
   entries: readonly AclEntry[],
@@ -320,7 +358,9 @@ async function inspectAndReadConfigHandle(
     return ruleRefusal("Root login config is not owned by expected UID.");
   if ((stats.mode & 0o7777) !== exactConfigMode)
     return ruleRefusal("Root login config must have exact file mode 0400.");
-  const aclReader = request.readAcl ?? readMacOsAcl;
+  const aclReader =
+    request.readAcl ??
+    createMacOsAclReader(request.lsExecutable ?? join("/", "bin", "ls"));
   const aclResult = await aclReader(request.configPath, request.signal);
   if (!aclResult.ok) return aclResult;
   const aclCheck = verifyAclEntries(
@@ -340,6 +380,7 @@ export async function readRootLoginConfig(
     request.configPath,
     request.expectedUid,
     request.rootChainBoundary,
+    request.statAncestor,
   );
   if (!chainCheck.ok) return chainCheck;
 

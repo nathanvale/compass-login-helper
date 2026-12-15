@@ -1,4 +1,5 @@
 import { writeSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { contractFor } from "agent-cli-kernel";
 import { commands } from "./commands.ts";
@@ -52,15 +53,23 @@ function registerProcessSignals(
   };
 }
 
+function defaultExpectedAclPrincipal(): string | undefined {
+  const uid = process.getuid ? process.getuid() : 0;
+  if (uid === 0) return undefined;
+  return `user:${userInfo().username}`;
+}
+
 function defaultRepeatSignal(signal: HelperSignal): void {
   process.removeAllListeners(signal);
   process.kill(process.pid, signal);
 }
 
 if (import.meta.main) {
+  const expectedAclPrincipal = defaultExpectedAclPrincipal();
   const host: HelperHost = {
     configPath: defaultConfigPath(),
     expectedUid: 0,
+    ...(expectedAclPrincipal === undefined ? {} : { expectedAclPrincipal }),
     loadLoginCredentials: credentialLoader(process.env),
     keychain: securityKeychainAdapter(),
     clock: () => IsoTimestamp.fromDate(new Date()),

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+HELPER_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec /usr/local/bin/bun --no-env-file "${HELPER_DIR}/dist/compass-login-helper.js" "$@"

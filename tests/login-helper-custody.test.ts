@@ -185,6 +185,101 @@ describe("Root login config and executable custody guards", () => {
         ok: false,
         reason: "Root login config has a non-read or writable APFS ACL entry.",
       });
+
+      const emptyAclResult = await readRootLoginConfig({
+        configPath,
+        expectedUid: uid,
+        expectedAclPrincipal: "user:owner",
+        rootChainBoundary: root,
+        readAcl: () => Promise.resolve({ ok: true, value: [] }),
+        signal,
+      });
+      expect(emptyAclResult).toEqual({
+        ok: false,
+        reason:
+          "Root login config APFS ACL must grant read only to user:owner.",
+      });
+
+      const everyoneAclResult = await readRootLoginConfig({
+        configPath,
+        expectedUid: uid,
+        expectedAclPrincipal: "user:owner",
+        rootChainBoundary: root,
+        readAcl: () =>
+          Promise.resolve({
+            ok: true,
+            value: [
+              {
+                principal: "group:everyone",
+                action: "allow",
+                permissions: ["read"],
+              },
+            ],
+          }),
+        signal,
+      });
+      expect(everyoneAclResult).toEqual({
+        ok: false,
+        reason:
+          "Root login config APFS ACL must grant read only to user:owner.",
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails closed on inherited or malformed APFS ACL output and invokes real ls -lde", async () => {
+    const root = testFolder("custody-acl-");
+    try {
+      const uid = currentUid();
+      const { configPath } = writeValidConfig(root);
+      const signal = new AbortController().signal;
+
+      const inheritedLs = join(root, "ls-inherited.sh");
+      writeFileSync(
+        inheritedLs,
+        "#!/bin/sh\nprintf -- '-r--------+ 1 root wheel 123 Dec 15 10:00 %s\\n 0: user:alice inherited allow write\\n' \"$2\"\n",
+      );
+      chmodSync(inheritedLs, 0o700);
+      const inheritedResult = await readRootLoginConfig({
+        configPath,
+        expectedUid: uid,
+        rootChainBoundary: root,
+        lsExecutable: inheritedLs,
+        signal,
+      });
+      expect(inheritedResult).toEqual({
+        ok: false,
+        reason:
+          "Unrecognized or inherited APFS ACL entry on Root login config.",
+      });
+
+      const malformedLs = join(root, "ls-malformed.sh");
+      writeFileSync(
+        malformedLs,
+        "#!/bin/sh\nprintf -- '-r--------+ 1 root wheel 123 Dec 15 10:00 %s\\n unexpected garbage acl line\\n' \"$2\"\n",
+      );
+      chmodSync(malformedLs, 0o700);
+      const malformedResult = await readRootLoginConfig({
+        configPath,
+        expectedUid: uid,
+        rootChainBoundary: root,
+        lsExecutable: malformedLs,
+        signal,
+      });
+      expect(malformedResult).toEqual({
+        ok: false,
+        reason:
+          "Unrecognized or inherited APFS ACL entry on Root login config.",
+      });
+
+      const realLsResult = await readRootLoginConfig({
+        configPath,
+        expectedUid: uid,
+        rootChainBoundary: root,
+        signal,
+      });
+      expect(realLsResult.ok).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -210,6 +305,24 @@ describe("Root login config and executable custody guards", () => {
           "Root-chain ancestor directory is not owned by expected UID",
         );
       }
+
+      const wrongFileUid = await readRootLoginConfig({
+        configPath,
+        expectedUid: uid + 1,
+        rootChainBoundary: root,
+        readAcl: readOnlyAcl,
+        statAncestor: () =>
+          Promise.resolve({
+            isDirectory: () => true,
+            uid: uid + 1,
+            mode: 0o700,
+          }),
+        signal,
+      });
+      expect(wrongFileUid).toEqual({
+        ok: false,
+        reason: "Root login config is not owned by expected UID.",
+      });
 
       const writableDir = join(root, "world-write");
       mkdirSync(writableDir, { mode: 0o777 });
@@ -299,6 +412,19 @@ describe("Keychain golden vector and bounded security -i adapter", () => {
       );
       expect(written).toEqual({ ok: true, value: true });
       expect(readFileSync(capturedPath, "utf8")).toBe(expectedLine);
+
+      const paddedSession = RedactedSession.parse("cpsid=?>~?>?a");
+      expect(paddedSession.ok).toBe(true);
+      if (!paddedSession.ok) return;
+      const paddedWritten = await writer(
+        origin.value,
+        paddedSession.value,
+        new AbortController().signal,
+      );
+      expect(paddedWritten).toEqual({ ok: true, value: true });
+      expect(readFileSync(capturedPath, "utf8")).toBe(
+        'add-generic-password -U -s "compass.session" -a "https://school.compass.education" -w "b64:Y3BzaWQ9Pz5+Pz4/YQ=="\n',
+      );
 
       const noisySecurity = join(root, "noisy-security.sh");
       writeFileSync(

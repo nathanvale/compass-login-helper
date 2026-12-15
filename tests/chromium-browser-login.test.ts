@@ -16,7 +16,7 @@ import { credentialLoader } from "../src/credentials.ts";
 import { securityKeychainAdapter } from "../src/keychain.ts";
 import { runLoginHelper } from "../src/login-helper.ts";
 import type { ReadAcl } from "../src/root-config.ts";
-import { IsoTimestamp } from "../src/rules.ts";
+import { IsoTimestamp, readRuleEntry } from "../src/rules.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const passwordEnvVar = "COMPASS_LOGIN_PASSWORD";
@@ -402,10 +402,16 @@ describe("Chromium loopback HTTPS integration", () => {
         exitCode: expectedExit,
         stderr: stderrText,
       });
-      expect(JSON.parse(stderrText.trim())).toMatchObject({
+      const parsed: unknown = JSON.parse(stderrText.trim());
+      expect(parsed).toMatchObject({
         outcome: expectedOutcome,
         code: expectedCode,
       });
+      if (scenario === "cross-origin-post") {
+        expect(String(readRuleEntry(parsed, "repair"))).toContain(
+          "Blocked cross-origin POST",
+        );
+      }
       expect(stderrText).not.toContain(secretPassword);
       expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
     },

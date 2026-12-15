@@ -1,37 +1,30 @@
 # `compass-login-helper`
 
-Standalone root-owned Playwright **Portal** **Session** exchange helper for Compass Education.
+A Bun command-line tool on the CLI kernel.
 
 Source packet: `https://github.com/nathanvale/compass-login-helper`
 
-## Usage
-
-`compass-login-helper` accepts only two flags and writes zero bytes to `stdout`, flushing a single non-secret JSON line `{ outcome, code, repair }` to `stderr`:
-
 ```sh
-bun run start -- --login
-bun run start -- --reset-circuit
-```
-
-### Exit codes
-
-- `0`: `minted` or `reset-complete`
-- `2`: `usage` (unknown or missing flags)
-- `3`: `config-refused`, `credentials-unavailable`, `lock-held`, or `circuit-open` (`DOMAIN_COMPASS_LOGIN_CIRCUIT_OPEN`)
-- `4`: `mfa-wall`, `captcha-wall`, `selector-drift`, `unexpected-origin`, or `credentials-rejected` (`DOMAIN_COMPASS_LOGIN_HANDOFF`)
-- `75`: `tls-error` or `timeout`
-
-## Security and custody
-
-- Runs with `env = false` in `bunfig.toml` and `--no-env-file` on `start` to block cwd `.env` poisoning.
-- Opens **Root login config** with `O_NOFOLLOW` + `fstat` (`<= 64 KiB`, expected UID, exact mode `0400`), verifies **Root chain** ancestor ownership and non-writability, and checks APFS read-only ACL custody.
-- Verifies pinned **Chromium** executable custody before launch, enforces allowed **Portal origin** via `context.route("**/*", ...)` and top-frame `<form action>`, and wipes its `0700` ephemeral profile in `finally`.
-- Writes only origin-scoped cookies to macOS **Keychain** via `/usr/bin/security -i` matching `compass`'s `compass.session` contract (`b64:<canonical RFC 4648 base64>`).
-- Serializes concurrent runs with a **Helper lock** and trips an atomic `0600` 1-failure **Circuit breaker** until manually reset with `--reset-circuit`.
-
-## Development
-
-```sh
+git init -b main
 bun install --frozen-lockfile
-bun run check:pr
+bun run start -- --help
+bun run start -- status
+bun run check
 ```
+
+Commit every path Bootstrap wrote, the `.claude/skills/` links included; "First commit" in `AGENTS.md` has the staging line.
+
+## Adding a command
+
+Declare it in `src/commands.ts` and add it to the `commands` list there.
+`src/cli.ts` hands that list to the kernel, which parses input, routes, and
+prints the result.
+
+## The kernel
+
+The kernel repository owns the kernel. `package.json` pins it to one kernel
+commit, and an install places it under `node_modules/`. Do not edit it there:
+change the kernel in the kernel repository.
+
+A command gets an add-on's capability only when `installedAddons` in
+`src/cli.ts` lists it. The add-ons ship under `agent-cli-kernel/addons/`.
