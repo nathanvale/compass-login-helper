@@ -314,6 +314,7 @@ describe("Chromium loopback HTTPS integration", () => {
       },
       spkiAllowlist: [spkiHash],
       ephemeralRoot: fixture.ephemeralRoot,
+      ...(process.platform === "linux" ? { disableSandboxForTest: true } : {}),
     });
 
     const stderrText = stderrLines.join("");
@@ -402,6 +403,9 @@ describe("Chromium loopback HTTPS integration", () => {
         },
         ...(includeSpki ? { spkiAllowlist: [spkiHash] } : {}),
         ephemeralRoot: fixture.ephemeralRoot,
+        ...(process.platform === "linux"
+          ? { disableSandboxForTest: true }
+          : {}),
       });
 
       const stderrText = stderrLines.join("");

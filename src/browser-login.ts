@@ -50,6 +50,7 @@ type BrowserLoginRequest = {
   readonly spkiAllowlist?: readonly string[];
   readonly ephemeralRoot?: string;
   readonly shutdownMilliseconds?: number;
+  readonly disableSandboxForTest?: boolean;
   readonly launchContext?: BrowserSessionLoader;
   readonly registerSyncCleanup?: (cleanup: () => void) => () => void;
 };
@@ -403,6 +404,9 @@ export async function runPlaywrightLogin(
     context = await launchContext(ephemeralDir, {
       executablePath: request.chromiumExecutablePath,
       headless: true,
+      ...(request.disableSandboxForTest === true && process.platform === "linux"
+        ? { chromiumSandbox: false }
+        : {}),
       ignoreHTTPSErrors: false,
       serviceWorkers: "block",
       env: {

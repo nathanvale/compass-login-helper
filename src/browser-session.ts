@@ -57,6 +57,7 @@ export type BrowserSession = {
 type PersistentContextLaunchOptions = {
   readonly executablePath: string;
   readonly headless: boolean;
+  readonly chromiumSandbox?: boolean;
   readonly ignoreHTTPSErrors: boolean;
   readonly serviceWorkers: "block";
   readonly env: Readonly<Record<string, string>>;

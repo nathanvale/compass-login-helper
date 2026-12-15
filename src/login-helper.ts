@@ -40,6 +40,7 @@ export type HelperHost = {
   readonly spkiAllowlist?: readonly string[];
   readonly ephemeralRoot?: string;
   readonly shutdownMilliseconds?: number;
+  readonly disableSandboxForTest?: boolean;
 };
 
 type ParsedMode =
@@ -146,6 +147,9 @@ async function executeLockedLogin(
     ...(host.shutdownMilliseconds === undefined
       ? {}
       : { shutdownMilliseconds: host.shutdownMilliseconds }),
+    ...(host.disableSandboxForTest === undefined
+      ? {}
+      : { disableSandboxForTest: host.disableSandboxForTest }),
   });
 
   if (browserResult.kind !== "minted") {
