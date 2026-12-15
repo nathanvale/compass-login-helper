@@ -16,6 +16,7 @@
     "check": "bun run check:static && ( bun run --silent check:skip-branch-gates || bun run check:branch ) && turbo run build test --output-logs=errors-only",
     "check:static": "bun run check:standards-block && bun run check:file-size && bun run check:toolchain && bun run check:bundles && bun run lint && bun run lint:md && bun run format:check && bun run typecheck && turbo boundaries && bun run --silent quality:fallow:check && bun run --silent quality:fallow:test-only-exports && bun run --silent quality:fallow:prune-check && bun run --silent quality:fallow:gate",
     "build": "bun scripts/build-bundles.ts",
+    "build:helper": "bun build src/cli.ts --target=bun --external=playwright-core --outfile=dist/compass-login-helper.js",
     "build:bundles": "bun scripts/build-bundles.ts",
     "check:bundles": "bun scripts/build-bundles.ts --check",
     "regenerate": "bun run build:bundles",
@@ -51,7 +52,8 @@
     "quality:fallow:test-only-exports": "bun --no-install scripts/check-test-only-exports.ts"
   },
   "dependencies": {
-    "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#354bd5a5f17012d2c4b634548092c5e8b8a9887c"
+    "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#354bd5a5f17012d2c4b634548092c5e8b8a9887c",
+    "playwright-core": "1.66.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.7",
