@@ -273,13 +273,15 @@ describe("Root login config and executable custody guards", () => {
           "Unrecognized or inherited APFS ACL entry on Root login config.",
       });
 
-      const realLsResult = await readRootLoginConfig({
-        configPath,
-        expectedUid: uid,
-        rootChainBoundary: root,
-        signal,
-      });
-      expect(realLsResult.ok).toBe(true);
+      if (process.platform === "darwin") {
+        const realLsResult = await readRootLoginConfig({
+          configPath,
+          expectedUid: uid,
+          rootChainBoundary: root,
+          signal,
+        });
+        expect(realLsResult.ok).toBe(true);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

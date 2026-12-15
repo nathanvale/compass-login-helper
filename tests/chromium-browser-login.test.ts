@@ -63,7 +63,14 @@ function findChromiumBinary(): string {
     "MacOS",
     "Google Chrome",
   );
-  const candidates = [...(envPath === undefined ? [] : [envPath]), macChrome];
+  const candidates = [
+    ...(envPath === undefined ? [] : [envPath]),
+    macChrome,
+    join("/", "usr", "bin", "google-chrome"),
+    join("/", "usr", "bin", "google-chrome-stable"),
+    join("/", "usr", "bin", "chromium"),
+    join("/", "usr", "bin", "chromium-browser"),
+  ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }
