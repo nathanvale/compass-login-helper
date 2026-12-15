@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -116,34 +117,35 @@ describe("branded types and secret redaction", () => {
   });
 });
 
+function readConfigAt(
+  configPath: string,
+  root: string,
+  overrides: Partial<Parameters<typeof readRootLoginConfig>[0]> = {},
+) {
+  return readRootLoginConfig({
+    configPath,
+    expectedUid: currentUid(),
+    rootChainBoundary: root,
+    readAcl: readOnlyAcl,
+    signal: new AbortController().signal,
+    ...overrides,
+  });
+}
+
 describe("Root login config and executable custody guards", () => {
   test("accepts valid 0400 config with single read-only ACL and rejects distinct custody violations", async () => {
     const root = testFolder("custody-");
     try {
-      const uid = currentUid();
       const { configPath } = writeValidConfig(root);
-      const signal = new AbortController().signal;
 
-      const valid = await readRootLoginConfig({
-        configPath,
-        expectedUid: uid,
+      const valid = await readConfigAt(configPath, root, {
         expectedAclPrincipal: "user:owner",
-        rootChainBoundary: root,
-        readAcl: readOnlyAcl,
-        signal,
       });
       expect(valid.ok).toBe(true);
 
       const symlinkPath = join(root, "etc", "link.json");
       symlinkSync(configPath, symlinkPath);
-      const symlinkResult = await readRootLoginConfig({
-        configPath: symlinkPath,
-        expectedUid: uid,
-        rootChainBoundary: root,
-        readAcl: readOnlyAcl,
-        signal,
-      });
-      expect(symlinkResult).toEqual({
+      expect(await readConfigAt(symlinkPath, root)).toEqual({
         ok: false,
         reason:
           "Root login config must not be a symbolic link (O_NOFOLLOW refused).",
@@ -152,22 +154,12 @@ describe("Root login config and executable custody guards", () => {
       const badModePath = join(root, "etc", "mode644.json");
       writeFileSync(badModePath, readFileSync(configPath));
       chmodSync(badModePath, 0o644);
-      const modeResult = await readRootLoginConfig({
-        configPath: badModePath,
-        expectedUid: uid,
-        rootChainBoundary: root,
-        readAcl: readOnlyAcl,
-        signal,
-      });
-      expect(modeResult).toEqual({
+      expect(await readConfigAt(badModePath, root)).toEqual({
         ok: false,
         reason: "Root login config must have exact file mode 0400.",
       });
 
-      const writableAclResult = await readRootLoginConfig({
-        configPath,
-        expectedUid: uid,
-        rootChainBoundary: root,
+      const writableAclResult = await readConfigAt(configPath, root, {
         readAcl: () =>
           Promise.resolve({
             ok: true,
@@ -179,20 +171,15 @@ describe("Root login config and executable custody guards", () => {
               },
             ],
           }),
-        signal,
       });
       expect(writableAclResult).toEqual({
         ok: false,
         reason: "Root login config has a non-read or writable APFS ACL entry.",
       });
 
-      const emptyAclResult = await readRootLoginConfig({
-        configPath,
-        expectedUid: uid,
+      const emptyAclResult = await readConfigAt(configPath, root, {
         expectedAclPrincipal: "user:owner",
-        rootChainBoundary: root,
         readAcl: () => Promise.resolve({ ok: true, value: [] }),
-        signal,
       });
       expect(emptyAclResult).toEqual({
         ok: false,
@@ -200,11 +187,8 @@ describe("Root login config and executable custody guards", () => {
           "Root login config APFS ACL must grant read only to user:owner.",
       });
 
-      const everyoneAclResult = await readRootLoginConfig({
-        configPath,
-        expectedUid: uid,
+      const everyoneAclResult = await readConfigAt(configPath, root, {
         expectedAclPrincipal: "user:owner",
-        rootChainBoundary: root,
         readAcl: () =>
           Promise.resolve({
             ok: true,
@@ -216,7 +200,6 @@ describe("Root login config and executable custody guards", () => {
               },
             ],
           }),
-        signal,
       });
       expect(everyoneAclResult).toEqual({
         ok: false,
@@ -349,30 +332,44 @@ describe("Root login config and executable custody guards", () => {
       const hugeConfig = join(root, "etc", "huge.json");
       writeFileSync(hugeConfig, " ".repeat(70_000));
       chmodSync(hugeConfig, 0o400);
-      const hugeResult = await readRootLoginConfig({
-        configPath: hugeConfig,
-        expectedUid: uid,
-        rootChainBoundary: root,
-        readAcl: readOnlyAcl,
-        signal,
-      });
-      expect(hugeResult).toEqual({
+      expect(await readConfigAt(hugeConfig, root)).toEqual({
         ok: false,
         reason: "Root login config exceeds the 64 KiB size limit.",
       });
 
-      const validExec = await checkExecutableCustody(chromiumPath, uid, {
-        rootChainBoundary: root,
-      });
-      expect(validExec).toEqual({ ok: true, value: chromiumPath });
+      expect(
+        await checkExecutableCustody(chromiumPath, uid, {
+          rootChainBoundary: root,
+        }),
+      ).toEqual({ ok: true, value: chromiumPath });
 
       chmodSync(chromiumPath, 0o755);
-      const writableExec = await checkExecutableCustody(chromiumPath, uid, {
-        rootChainBoundary: root,
-      });
-      expect(writableExec).toEqual({
+      expect(
+        await checkExecutableCustody(chromiumPath, uid, {
+          rootChainBoundary: root,
+        }),
+      ).toEqual({
         ok: false,
         reason: "Chromium executable must not be writable.",
+      });
+
+      expect(await readConfigAt(`${root}/etc/sub/../login.json`, root)).toEqual(
+        {
+          ok: false,
+          reason: "Root login config path must be a canonical absolute path.",
+        },
+      );
+      expect(await readConfigAt(`${root}/etc/./login.json`, root)).toEqual({
+        ok: false,
+        reason: "Root login config path must be a canonical absolute path.",
+      });
+      expect(
+        await checkExecutableCustody(`${root}/bin/sub/../chromium`, uid, {
+          rootChainBoundary: root,
+        }),
+      ).toEqual({
+        ok: false,
+        reason: "Chromium executable path must be a canonical absolute path.",
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -447,6 +444,47 @@ describe("Keychain golden vector and bounded security -i adapter", () => {
         ok: false,
         reason: "Keychain command output exceeded the 4 KiB safety limit.",
       });
+
+      const boundaryOrigin = PortalOrigin.parse(
+        "https://x.school.compass.education",
+      );
+      const exact4095Session = RedactedSession.parse("a".repeat(3_000));
+      const underLimitSession = RedactedSession.parse("a".repeat(2_997));
+      expect(boundaryOrigin.ok).toBe(true);
+      expect(exact4095Session.ok).toBe(true);
+      expect(underLimitSession.ok).toBe(true);
+      if (!boundaryOrigin.ok || !exact4095Session.ok || !underLimitSession.ok)
+        return;
+
+      const markerPath = join(root, "security-invoked.marker");
+      const guardSecurity = join(root, "guard-security.sh");
+      writeFileSync(
+        guardSecurity,
+        `#!/bin/sh\necho invoked > ${JSON.stringify(markerPath)}\ncat >/dev/null\nexit 0\n`,
+      );
+      chmodSync(guardSecurity, 0o700);
+      const guardWriter = securityKeychainAdapter({
+        executablePath: guardSecurity,
+      });
+      const refusedAt4095 = await guardWriter(
+        boundaryOrigin.value,
+        exact4095Session.value,
+        new AbortController().signal,
+      );
+      expect(refusedAt4095).toEqual({
+        ok: false,
+        reason:
+          "Keychain command exceeds macOS security -i 4095-byte line limit.",
+      });
+      expect(existsSync(markerPath)).toBe(false);
+
+      const acceptedUnderLimit = await guardWriter(
+        boundaryOrigin.value,
+        underLimitSession.value,
+        new AbortController().signal,
+      );
+      expect(acceptedUnderLimit).toEqual({ ok: true, value: true });
+      expect(existsSync(markerPath)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

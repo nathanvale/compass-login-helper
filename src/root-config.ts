@@ -84,11 +84,18 @@ function parseNonEmptyString(raw: unknown, label: string): RuleCheck<string> {
   return ruleValue(trimmed);
 }
 
+function isCanonicalAbsolutePath(filePath: string): boolean {
+  if (!isAbsolute(filePath) || filePath.includes("\0")) return false;
+  if (resolve(filePath) !== filePath) return false;
+  const segments = filePath.split("/");
+  return !segments.includes(".") && !segments.includes("..");
+}
+
 function parseAbsolutePath(raw: unknown, label: string): RuleCheck<string> {
   const checked = parseNonEmptyString(raw, label);
   if (!checked.ok) return checked;
-  if (!isAbsolute(checked.value))
-    return ruleRefusal(`${label} must be an absolute path.`);
+  if (!isCanonicalAbsolutePath(checked.value))
+    return ruleRefusal(`${label} must be a canonical absolute path.`);
   return checked;
 }
 
@@ -374,8 +381,10 @@ async function inspectAndReadConfigHandle(
 export async function readRootLoginConfig(
   request: RootConfigRequest,
 ): Promise<RuleCheck<RootLoginConfig>> {
-  if (!isAbsolute(request.configPath))
-    return ruleRefusal("Root login config path must be absolute.");
+  if (!isCanonicalAbsolutePath(request.configPath))
+    return ruleRefusal(
+      "Root login config path must be a canonical absolute path.",
+    );
   const chainCheck = await verifyRootChain(
     request.configPath,
     request.expectedUid,
@@ -421,8 +430,10 @@ export async function checkExecutableCustody(
   expectedUid: number,
   options: CustodyOptions = {},
 ): Promise<RuleCheck<string>> {
-  if (!isAbsolute(executablePath))
-    return ruleRefusal("Chromium executable path must be absolute.");
+  if (!isCanonicalAbsolutePath(executablePath))
+    return ruleRefusal(
+      "Chromium executable path must be a canonical absolute path.",
+    );
   const chainCheck = await verifyRootChain(
     executablePath,
     expectedUid,

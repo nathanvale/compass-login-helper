@@ -2,15 +2,17 @@ import { rmSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Route } from "playwright-core";
 import { chromium } from "playwright-core";
 import type {
+  BrowserOriginGuard,
   BrowserProcess,
   BrowserSession,
   BrowserSessionHost,
   BrowserSessionLoader,
 } from "./browser-session.ts";
 import {
+  guardBrowserSession,
+  readBrowserOrigin,
   readBrowserProcess,
   signalBrowserProcess,
   signalBrowserSession,
@@ -59,11 +61,6 @@ export type BrowserLoginRunner = (
   request: BrowserLoginRequest,
 ) => Promise<BrowserLoginOutcome>;
 
-type RouteGuardState = {
-  blockedCrossOrigin: string | null;
-  blockedCrossOriginPost: string | null;
-};
-
 function isTlsError(message: string): boolean {
   return tlsErrorMarkers.some((marker) => message.includes(marker));
 }
@@ -72,19 +69,6 @@ function isTimeoutError(error: unknown, signal: AbortSignal): boolean {
   if (signal.aborted) return true;
   if (!(error instanceof Error)) return false;
   return error.name === "TimeoutError" || error.message.includes("Timeout");
-}
-
-function safeOriginOf(urlText: string): string | null {
-  try {
-    return new URL(urlText).origin;
-  } catch {
-    return null;
-  }
-}
-
-function isAllowedRequestUrl(urlText: string, allowedOrigin: string): boolean {
-  if (urlText === "about:blank") return true;
-  return safeOriginOf(urlText) === allowedOrigin;
 }
 
 function cookieMatchesHost(
@@ -104,14 +88,30 @@ function cookieMatchesHost(
 async function hasVisibleSelector(
   page: BrowserSessionHost,
   selector: string,
+  signal: AbortSignal,
 ): Promise<boolean> {
+  if (signal.aborted) {
+    throw new Error("Login aborted while inspecting page selectors.");
+  }
+  const matches = page.locator(selector);
+  let count: number;
   try {
-    const count = await page.locator(selector).count();
-    if (count === 0) return false;
-    return await page.locator(selector).first().isVisible();
-  } catch {
+    count = await matches.count();
+  } catch (error) {
+    if (signal.aborted) throw error;
     return false;
   }
+  for (let index = 0; index < count; index += 1) {
+    if (signal.aborted) {
+      throw new Error("Login aborted while inspecting page selectors.");
+    }
+    try {
+      if (await matches.nth(index).isVisible()) return true;
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+  }
+  return false;
 }
 
 async function resolveFormActionOrigin(
@@ -136,7 +136,8 @@ async function resolveFormActionOrigin(
 async function inspectPostLoginPage(
   page: BrowserSessionHost,
   credentials: LoginCredentials,
-  guard: RouteGuardState,
+  guard: BrowserOriginGuard,
+  signal: AbortSignal,
 ): Promise<BrowserLoginOutcome | null> {
   const allowedOrigin = credentials.portalOrigin.value;
   if (guard.blockedCrossOriginPost !== null) {
@@ -151,21 +152,23 @@ async function inspectPostLoginPage(
       detail: `Blocked cross-origin navigation to ${guard.blockedCrossOrigin}.`,
     };
   }
-  const currentOrigin = safeOriginOf(page.url());
+  const currentOrigin = readBrowserOrigin(page.url());
   if (currentOrigin !== allowedOrigin) {
     return {
       kind: "unexpected-origin",
       detail: `Top-frame navigated to unexpected origin ${currentOrigin ?? "unknown"}.`,
     };
   }
-  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker))
+  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker, signal))
     return { kind: "mfa-wall", detail: "Portal requested MFA verification." };
-  if (await hasVisibleSelector(page, credentials.selectors.captchaMarker))
+  if (
+    await hasVisibleSelector(page, credentials.selectors.captchaMarker, signal)
+  )
     return {
       kind: "captcha-wall",
       detail: "Portal requested CAPTCHA verification.",
     };
-  if (await hasVisibleSelector(page, credentials.selectors.errorMarker))
+  if (await hasVisibleSelector(page, credentials.selectors.errorMarker, signal))
     return {
       kind: "credentials-rejected",
       detail: "Portal rejected the supplied credentials.",
@@ -173,6 +176,7 @@ async function inspectPostLoginPage(
   const passwordStillPresent = await hasVisibleSelector(
     page,
     credentials.selectors.passwordInput,
+    signal,
   );
   if (passwordStillPresent) {
     return {
@@ -183,6 +187,7 @@ async function inspectPostLoginPage(
   const postLoginVisible = await hasVisibleSelector(
     page,
     credentials.selectors.postLoginMarker,
+    signal,
   );
   if (!postLoginVisible) {
     return {
@@ -225,7 +230,7 @@ async function runPageLoginFlow(
   context: BrowserSession,
   page: BrowserSessionHost,
   credentials: LoginCredentials,
-  guard: RouteGuardState,
+  guard: BrowserOriginGuard,
   timeoutMilliseconds: number,
   signal: AbortSignal,
 ): Promise<BrowserLoginOutcome> {
@@ -236,15 +241,17 @@ async function runPageLoginFlow(
     timeout: timeoutMilliseconds,
   });
 
-  if (safeOriginOf(page.url()) !== allowedOrigin) {
+  if (readBrowserOrigin(page.url()) !== allowedOrigin) {
     return {
       kind: "unexpected-origin",
       detail: "Initial login page redirected outside the Portal origin.",
     };
   }
-  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker))
+  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker, signal))
     return { kind: "mfa-wall", detail: "Portal displayed MFA before sign-in." };
-  if (await hasVisibleSelector(page, credentials.selectors.captchaMarker))
+  if (
+    await hasVisibleSelector(page, credentials.selectors.captchaMarker, signal)
+  )
     return {
       kind: "captcha-wall",
       detail: "Portal displayed CAPTCHA before sign-in.",
@@ -253,14 +260,17 @@ async function runPageLoginFlow(
   const hasUsername = await hasVisibleSelector(
     page,
     credentials.selectors.usernameInput,
+    signal,
   );
   const hasPassword = await hasVisibleSelector(
     page,
     credentials.selectors.passwordInput,
+    signal,
   );
   const hasSubmit = await hasVisibleSelector(
     page,
     credentials.selectors.submitButton,
+    signal,
   );
   if (!hasUsername || !hasPassword || !hasSubmit) {
     return {
@@ -307,40 +317,29 @@ async function runPageLoginFlow(
     };
   }
 
-  await Promise.all([
-    page
-      .waitForLoadState("networkidle", { timeout: timeoutMilliseconds })
-      .catch(() => undefined),
-    page
-      .locator(credentials.selectors.submitButton)
-      .first()
-      .click({ timeout: timeoutMilliseconds }),
-  ]);
+  await page
+    .locator(credentials.selectors.submitButton)
+    .first()
+    .click({ timeout: timeoutMilliseconds });
+  if (signal.aborted) {
+    return {
+      kind: "timeout",
+      detail: "Login aborted after login submission.",
+    };
+  }
+  await page
+    .waitForLoadState("networkidle", { timeout: timeoutMilliseconds })
+    .catch(() => undefined);
+  if (signal.aborted) {
+    return {
+      kind: "timeout",
+      detail: "Login aborted while waiting for login response.",
+    };
+  }
 
-  const failure = await inspectPostLoginPage(page, credentials, guard);
+  const failure = await inspectPostLoginPage(page, credentials, guard, signal);
   if (failure !== null) return failure;
   return await extractOriginSession(context, credentials);
-}
-
-function createRouteGuard(
-  page: BrowserSessionHost,
-  allowedOrigin: string,
-  guard: RouteGuardState,
-): (route: Route) => Promise<void> {
-  return async (route: Route): Promise<void> => {
-    const req = route.request();
-    const urlText = req.url();
-    if (isAllowedRequestUrl(urlText, allowedOrigin)) {
-      await route.continue();
-      return;
-    }
-    const blockedOrigin = safeOriginOf(urlText) ?? "unknown";
-    if (req.method().toUpperCase() === "POST")
-      guard.blockedCrossOriginPost = blockedOrigin;
-    else if (req.isNavigationRequest() && req.frame() === page.mainFrame())
-      guard.blockedCrossOrigin = blockedOrigin;
-    await route.abort("blockedbyclient");
-  };
 }
 
 function classifyBrowserError(
@@ -373,13 +372,12 @@ export async function runPlaywrightLogin(
   const shutdownMilliseconds =
     request.shutdownMilliseconds ?? defaultShutdownMilliseconds;
   const ephemeralDir = await mkdtemp(
-    join(request.ephemeralRoot ?? tmpdir(), "compass-pw-"),
+    join(request.ephemeralRoot ?? tmpdir(), "cpw-"),
   );
   await chmod(ephemeralDir, 0o700);
 
   let context: BrowserSession | undefined;
   let browserProcess: BrowserProcess | null = null;
-  let routeHandler: ((route: Route) => Promise<void>) | undefined;
   const unregisterCleanup = request.registerSyncCleanup?.(() => {
     signalBrowserProcess(browserProcess, "SIGKILL");
     rmSync(ephemeralDir, { recursive: true, force: true });
@@ -404,9 +402,9 @@ export async function runPlaywrightLogin(
     context = await launchContext(ephemeralDir, {
       executablePath: request.chromiumExecutablePath,
       headless: true,
-      ...(request.disableSandboxForTest === true && process.platform === "linux"
-        ? { chromiumSandbox: false }
-        : {}),
+      chromiumSandbox: !(
+        request.disableSandboxForTest === true && process.platform === "linux"
+      ),
       ignoreHTTPSErrors: false,
       serviceWorkers: "block",
       env: {
@@ -430,16 +428,16 @@ export async function runPlaywrightLogin(
     }
 
     const page = context.pages()[0] ?? (await context.newPage());
-    const guard: RouteGuardState = {
+    const guard: BrowserOriginGuard = {
       blockedCrossOrigin: null,
       blockedCrossOriginPost: null,
     };
-    routeHandler = createRouteGuard(
+    await guardBrowserSession(
+      context,
       page,
       request.credentials.portalOrigin.value,
       guard,
     );
-    await context.route("**/*", routeHandler);
     return await runPageLoginFlow(
       context,
       page,
@@ -453,8 +451,6 @@ export async function runPlaywrightLogin(
   } finally {
     request.signal.removeEventListener("abort", onAbort);
     if (context !== undefined) {
-      if (routeHandler !== undefined)
-        await context.unroute("**/*", routeHandler).catch(() => undefined);
       await signalBrowserSession(context, browserProcess, shutdownMilliseconds);
     }
     await rm(ephemeralDir, { recursive: true, force: true });

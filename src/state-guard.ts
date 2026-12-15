@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { constants, unlinkSync } from "node:fs";
-import { open, rename, unlink } from "node:fs/promises";
+import { constants, lstatSync, unlinkSync } from "node:fs";
+import { link, lstat, open, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { RuleCheck } from "./rules.ts";
 import {
@@ -101,7 +101,17 @@ async function readBoundedFileText(
   return buffer.subarray(0, offset).toString("utf8");
 }
 
-async function isStaleLockFile(lockFilePath: string): Promise<boolean> {
+async function inspectStaleLockInode(
+  lockFilePath: string,
+): Promise<number | null> {
+  let initialStats;
+  try {
+    initialStats = await lstat(lockFilePath);
+  } catch {
+    return null;
+  }
+  if (!initialStats.isFile()) return null;
+
   let handle;
   try {
     handle = await open(
@@ -109,93 +119,150 @@ async function isStaleLockFile(lockFilePath: string): Promise<boolean> {
       constants.O_RDONLY | constants.O_NOFOLLOW,
     );
   } catch {
-    return false;
+    return null;
   }
 
   let text: string | null;
+  let handleIno: number;
   try {
+    const handleStats = await handle.stat();
+    if (!handleStats.isFile() || handleStats.ino !== initialStats.ino)
+      return null;
+    handleIno = handleStats.ino;
     text = await readBoundedFileText(handle, maxLockBytes);
   } catch {
-    return false;
+    return null;
   } finally {
     await handle.close();
   }
-  if (text === null) return false;
+  if (text === null) return null;
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return false;
+    return null;
   }
   const pid = readRuleEntry(parsed, "pid");
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0)
-    return false;
-  return !isProcessAlive(pid);
+    return null;
+  return isProcessAlive(pid) ? null : handleIno;
 }
 
-async function openExclusiveLock(
-  lockFilePath: string,
-): Promise<
-  | { readonly ok: true; readonly handle: Awaited<ReturnType<typeof open>> }
-  | { readonly ok: false; readonly exists: boolean }
-> {
+async function writeSyncedTempFile(
+  tempPath: string,
+  payload: string,
+): Promise<number | null> {
+  let handle;
   try {
-    const handle = await open(
-      lockFilePath,
+    handle = await open(
+      tempPath,
       constants.O_CREAT |
         constants.O_EXCL |
         constants.O_WRONLY |
         constants.O_NOFOLLOW,
       stateFileMode,
     );
-    return { ok: true, handle };
+    await handle.writeFile(payload, "utf8");
+    await handle.sync();
+    const fileStats = await handle.stat();
+    await handle.close();
+    handle = undefined;
+    return fileStats.ino;
+  } catch {
+    if (handle !== undefined) await handle.close().catch(() => undefined);
+    await unlink(tempPath).catch(() => undefined);
+    return null;
+  }
+}
+
+async function createTempLockFile(
+  lockFilePath: string,
+): Promise<
+  | { readonly ok: true; readonly tempPath: string; readonly ino: number }
+  | { readonly ok: false }
+> {
+  const tempPath = join(
+    dirname(lockFilePath),
+    `.lock.${String(process.pid)}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  const payload = `${JSON.stringify({
+    pid: process.pid,
+    createdAt: new Date().toISOString(),
+  })}\n`;
+  const ino = await writeSyncedTempFile(tempPath, payload);
+  return ino === null ? { ok: false } : { ok: true, tempPath, ino };
+}
+
+async function tryLinkLock(
+  tempPath: string,
+  lockFilePath: string,
+): Promise<
+  { readonly ok: true } | { readonly ok: false; readonly exists: boolean }
+> {
+  try {
+    await link(tempPath, lockFilePath);
+    return { ok: true };
   } catch (error) {
     const code: unknown = Reflect.get(Object(error), "code");
     return { ok: false, exists: code === "EEXIST" };
   }
 }
 
+function unlinkLockIfSameInode(
+  lockFilePath: string,
+  expectedIno: number,
+): void {
+  try {
+    const currentStats = lstatSync(lockFilePath, { throwIfNoEntry: false });
+    if (currentStats !== undefined && currentStats.ino === expectedIno) {
+      unlinkSync(lockFilePath);
+    }
+  } catch {
+    return;
+  }
+}
+
 export async function helperLock(
   lockFilePath: string,
 ): Promise<RuleCheck<HelperLock>> {
-  let opened = await openExclusiveLock(lockFilePath);
-  if (!opened.ok && opened.exists && (await isStaleLockFile(lockFilePath))) {
-    await unlink(lockFilePath).catch(() => undefined);
-    opened = await openExclusiveLock(lockFilePath);
+  const temp = await createTempLockFile(lockFilePath);
+  if (!temp.ok) {
+    return ruleRefusal("Helper lock file could not be created.");
   }
-  if (!opened.ok) {
-    if (opened.exists)
+
+  let linked: Awaited<ReturnType<typeof tryLinkLock>>;
+  try {
+    linked = await tryLinkLock(temp.tempPath, lockFilePath);
+    if (!linked.ok && linked.exists) {
+      const staleIno = await inspectStaleLockInode(lockFilePath);
+      if (staleIno !== null) {
+        unlinkLockIfSameInode(lockFilePath, staleIno);
+        linked = await tryLinkLock(temp.tempPath, lockFilePath);
+      }
+    }
+  } finally {
+    await unlink(temp.tempPath).catch(() => undefined);
+  }
+
+  if (!linked.ok) {
+    if (linked.exists)
       return ruleRefusal("Helper lock is already held by another login run.");
     return ruleRefusal("Helper lock file could not be created.");
   }
 
-  const { handle } = opened;
-  try {
-    await handle.writeFile(`${JSON.stringify({ pid: process.pid })}\n`, "utf8");
-    await handle.sync();
-  } catch {
-    await handle.close().catch(() => undefined);
-    await unlink(lockFilePath).catch(() => undefined);
-    return ruleRefusal("Helper lock file could not be written.");
-  }
-  await handle.close();
-
   let released = false;
   return ruleValue({
-    async release(): Promise<void> {
-      if (released) return;
+    release(): Promise<void> {
+      if (released) return Promise.resolve();
       released = true;
-      await unlink(lockFilePath).catch(() => undefined);
+      unlinkLockIfSameInode(lockFilePath, temp.ino);
+      return Promise.resolve();
     },
     releaseSync(): void {
       if (released) return;
       released = true;
-      try {
-        unlinkSync(lockFilePath);
-      } catch {
-        return;
-      }
+      unlinkLockIfSameInode(lockFilePath, temp.ino);
     },
   });
 }
@@ -222,8 +289,14 @@ export async function readCircuitBreaker(
   try {
     handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (error) {
-    if (Reflect.get(Object(error), "code") === "ENOENT")
-      return { kind: "closed" };
+    if (Reflect.get(Object(error), "code") === "ENOENT") {
+      try {
+        const parentStats = await stat(dirname(filePath));
+        if (parentStats.isDirectory()) return { kind: "closed" };
+      } catch {
+        return { kind: "open", cause: "corrupt-state", openedAt: now() };
+      }
+    }
     return { kind: "open", cause: "corrupt-state", openedAt: now() };
   }
 
@@ -260,24 +333,16 @@ export async function recordCircuitBreaker(
     dirname(filePath),
     `.breaker.${String(process.pid)}.${randomBytes(6).toString("hex")}.tmp`,
   );
-  let handle;
-  try {
-    handle = await open(
-      tempPath,
-      constants.O_CREAT |
-        constants.O_EXCL |
-        constants.O_WRONLY |
-        constants.O_NOFOLLOW,
-      stateFileMode,
+  const ino = await writeSyncedTempFile(tempPath, payload);
+  if (ino === null) {
+    return ruleRefusal(
+      "Circuit breaker state could not be persisted atomically.",
     );
-    await handle.writeFile(payload, "utf8");
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
+  }
+  try {
     await rename(tempPath, filePath);
     return ruleValue(true);
   } catch {
-    if (handle !== undefined) await handle.close().catch(() => undefined);
     await unlink(tempPath).catch(() => undefined);
     return ruleRefusal(
       "Circuit breaker state could not be persisted atomically.",

@@ -255,10 +255,10 @@ function setupCaseFixture(caseRoot: string): {
 } {
   const etcDir = join(caseRoot, "etc");
   const stateDir = join(caseRoot, "state");
-  const ephemeralRoot = join(caseRoot, "ephemeral");
+  const ephemeralRoot = testFolder("cp-");
   mkdirSync(etcDir, { recursive: true, mode: 0o700 });
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  mkdirSync(ephemeralRoot, { recursive: true, mode: 0o700 });
+  chmodSync(ephemeralRoot, 0o700);
 
   const configPath = join(etcDir, "login.json");
   writeFileSync(
@@ -305,49 +305,55 @@ describe("Chromium loopback HTTPS integration", () => {
     const caseRoot = join(suiteRoot, "case-happy");
     mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
     const fixture = setupCaseFixture(caseRoot);
-    const stderrLines: string[] = [];
-    const secretPassword = "very-secret-portal-password";
-    const uid = process.getuid ? process.getuid() : 0;
+    try {
+      const stderrLines: string[] = [];
+      const secretPassword = "very-secret-portal-password";
+      const uid = process.getuid ? process.getuid() : 0;
 
-    const exitCode = await runLoginHelper(["--login"], {
-      configPath: fixture.configPath,
-      expectedUid: uid,
-      rootChainBoundary: suiteRoot,
-      readAcl: readOnlyAcl,
-      loadLoginCredentials: credentialLoader({
-        [passwordEnvVar]: secretPassword,
-      }),
-      keychain: securityKeychainAdapter({
-        executablePath: fixture.fakeSecurityPath,
-      }),
-      clock: fixedClock,
-      writeStderr: (line) => {
-        stderrLines.push(line);
-        return Promise.resolve();
-      },
-      spkiAllowlist: [spkiHash],
-      ephemeralRoot: fixture.ephemeralRoot,
-      ...(process.platform === "linux" ? { disableSandboxForTest: true } : {}),
-    });
+      const exitCode = await runLoginHelper(["--login"], {
+        configPath: fixture.configPath,
+        expectedUid: uid,
+        rootChainBoundary: suiteRoot,
+        readAcl: readOnlyAcl,
+        loadLoginCredentials: credentialLoader({
+          [passwordEnvVar]: secretPassword,
+        }),
+        keychain: securityKeychainAdapter({
+          executablePath: fixture.fakeSecurityPath,
+        }),
+        clock: fixedClock,
+        writeStderr: (line) => {
+          stderrLines.push(line);
+          return Promise.resolve();
+        },
+        spkiAllowlist: [spkiHash],
+        ephemeralRoot: fixture.ephemeralRoot,
+        ...(process.platform === "linux"
+          ? { disableSandboxForTest: true }
+          : {}),
+      });
 
-    const stderrText = stderrLines.join("");
-    assertExpectedExit(exitCode, 0, stderrText);
-    expect(JSON.parse(stderrText.trim())).toEqual({
-      outcome: "minted",
-      code: null,
-      repair: null,
-    });
-    expect(stderrText).not.toContain(secretPassword);
-    expect(stderrText).not.toContain("golden_session_42");
-    expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
+      const stderrText = stderrLines.join("");
+      assertExpectedExit(exitCode, 0, stderrText);
+      expect(JSON.parse(stderrText.trim())).toEqual({
+        outcome: "minted",
+        code: null,
+        repair: null,
+      });
+      expect(stderrText).not.toContain(secretPassword);
+      expect(stderrText).not.toContain("golden_session_42");
+      expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
 
-    const expectedEncoded = Buffer.from(
-      "cpsid_portal=golden_session_42",
-      "utf8",
-    ).toString("base64");
-    expect(readFileSync(fixture.capturedKeychainPath, "utf8")).toBe(
-      `add-generic-password -U -s "compass.session" -a "${portalOriginText}" -w "b64:${expectedEncoded}"\n`,
-    );
+      const expectedEncoded = Buffer.from(
+        "cpsid_portal=golden_session_42",
+        "utf8",
+      ).toString("base64");
+      expect(readFileSync(fixture.capturedKeychainPath, "utf8")).toBe(
+        `add-generic-password -U -s "compass.session" -a "${portalOriginText}" -w "b64:${expectedEncoded}"\n`,
+      );
+    } finally {
+      rmSync(fixture.ephemeralRoot, { recursive: true, force: true });
+    }
   }, 30_000);
 
   test.each([
@@ -391,47 +397,51 @@ describe("Chromium loopback HTTPS integration", () => {
       );
       mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
       const fixture = setupCaseFixture(caseRoot);
-      const stderrLines: string[] = [];
-      const secretPassword = "never-leak-this-password";
-      const uid = process.getuid ? process.getuid() : 0;
+      try {
+        const stderrLines: string[] = [];
+        const secretPassword = "never-leak-this-password";
+        const uid = process.getuid ? process.getuid() : 0;
 
-      const exitCode = await runLoginHelper(["--login"], {
-        configPath: fixture.configPath,
-        expectedUid: uid,
-        rootChainBoundary: suiteRoot,
-        readAcl: readOnlyAcl,
-        loadLoginCredentials: credentialLoader({
-          [passwordEnvVar]: secretPassword,
-        }),
-        keychain: securityKeychainAdapter({
-          executablePath: fixture.fakeSecurityPath,
-        }),
-        clock: fixedClock,
-        writeStderr: (line) => {
-          stderrLines.push(line);
-          return Promise.resolve();
-        },
-        ...(includeSpki ? { spkiAllowlist: [spkiHash] } : {}),
-        ephemeralRoot: fixture.ephemeralRoot,
-        ...(process.platform === "linux"
-          ? { disableSandboxForTest: true }
-          : {}),
-      });
+        const exitCode = await runLoginHelper(["--login"], {
+          configPath: fixture.configPath,
+          expectedUid: uid,
+          rootChainBoundary: suiteRoot,
+          readAcl: readOnlyAcl,
+          loadLoginCredentials: credentialLoader({
+            [passwordEnvVar]: secretPassword,
+          }),
+          keychain: securityKeychainAdapter({
+            executablePath: fixture.fakeSecurityPath,
+          }),
+          clock: fixedClock,
+          writeStderr: (line) => {
+            stderrLines.push(line);
+            return Promise.resolve();
+          },
+          ...(includeSpki ? { spkiAllowlist: [spkiHash] } : {}),
+          ephemeralRoot: fixture.ephemeralRoot,
+          ...(process.platform === "linux"
+            ? { disableSandboxForTest: true }
+            : {}),
+        });
 
-      const stderrText = stderrLines.join("");
-      assertExpectedExit(exitCode, expectedExit, stderrText);
-      const parsed: unknown = JSON.parse(stderrText.trim());
-      expect(parsed).toMatchObject({
-        outcome: expectedOutcome,
-        code: expectedCode,
-      });
-      if (scenario === "cross-origin-post") {
-        expect(String(readRuleEntry(parsed, "repair"))).toContain(
-          "Blocked cross-origin POST",
-        );
+        const stderrText = stderrLines.join("");
+        assertExpectedExit(exitCode, expectedExit, stderrText);
+        const parsed: unknown = JSON.parse(stderrText.trim());
+        expect(parsed).toMatchObject({
+          outcome: expectedOutcome,
+          code: expectedCode,
+        });
+        if (scenario === "cross-origin-post") {
+          expect(String(readRuleEntry(parsed, "repair"))).toContain(
+            "Blocked cross-origin POST",
+          );
+        }
+        expect(stderrText).not.toContain(secretPassword);
+        expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
+      } finally {
+        rmSync(fixture.ephemeralRoot, { recursive: true, force: true });
       }
-      expect(stderrText).not.toContain(secretPassword);
-      expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
     },
     30_000,
   );

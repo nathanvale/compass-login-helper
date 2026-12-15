@@ -49,10 +49,15 @@ function createTestTimeout(ms = 10_000): TimeoutMilliseconds {
 type FakePageOptions = {
   readonly onFill?: () => void;
   readonly onClick?: () => void;
+  readonly onWaitForLoadState?: () => void;
+  readonly selectorVisibility?: Readonly<
+    Record<string, (submitted: boolean) => readonly boolean[]>
+  >;
 };
 
 type FakeLocator = {
   first(): FakeLocator;
+  nth(index: number): FakeLocator;
   count(): Promise<number>;
   isVisible(): Promise<boolean>;
   getAttribute(name: string): Promise<string | null>;
@@ -62,7 +67,9 @@ type FakeLocator = {
 
 function createFakePage(options: FakePageOptions = {}) {
   let submitted = false;
-  const makeLocator = (selector: string): FakeLocator => {
+  const defaultMatches = (selector: string): readonly boolean[] => {
+    const custom = options.selectorVisibility?.[selector];
+    if (custom !== undefined) return custom(submitted);
     const visibleMap: Readonly<Record<string, () => boolean>> = {
       "#username": () => !submitted,
       "#password": () => !submitted,
@@ -72,16 +79,20 @@ function createFakePage(options: FakePageOptions = {}) {
       "#captcha-challenge": () => false,
       "#login-error": () => false,
     };
+    const checker = visibleMap[selector];
+    return checker?.() ? [true] : [];
+  };
+  const makeLocator = (selector: string, index = 0): FakeLocator => {
     const locator: FakeLocator = {
-      first: () => locator,
+      first: () => makeLocator(selector, 0),
+      nth: (nthIndex: number) => makeLocator(selector, nthIndex),
       count: () => {
         if (selector.startsWith("form:has(")) return Promise.resolve(1);
-        const checker = visibleMap[selector];
-        return Promise.resolve(checker?.() ? 1 : 0);
+        return Promise.resolve(defaultMatches(selector).length);
       },
       isVisible: () => {
-        const checker = visibleMap[selector];
-        return Promise.resolve(checker?.() ?? false);
+        const items = defaultMatches(selector);
+        return Promise.resolve(items[index] ?? false);
       },
       getAttribute: () => Promise.resolve("/login"),
       fill: () => {
@@ -100,11 +111,23 @@ function createFakePage(options: FakePageOptions = {}) {
   return {
     url: () => "https://school.compass.education/login",
     goto: () => Promise.resolve(null),
-    locator: makeLocator,
-    waitForLoadState: () => Promise.resolve(),
+    locator: (selector: string) => makeLocator(selector),
+    waitForLoadState: () => {
+      options.onWaitForLoadState?.();
+      return Promise.resolve();
+    },
     mainFrame: () => ({}),
   };
 }
+
+type FakeWebSocketRoute = {
+  url(): string;
+  close(options?: {
+    readonly code?: number;
+    readonly reason?: string;
+  }): Promise<void>;
+  connectToServer(): unknown;
+};
 
 type FakeCookie = {
   readonly name: string;
@@ -118,17 +141,90 @@ function createFakeContext(
   overrides: {
     readonly close?: () => Promise<void>;
     readonly browser?: () => unknown;
+    readonly routeWebSocket?: (
+      url: string,
+      handler: (ws: FakeWebSocketRoute) => Promise<void> | void,
+    ) => Promise<void>;
   } = {},
 ) {
   return {
     pages: () => [page],
     newPage: () => Promise.resolve(page),
     route: () => Promise.resolve(),
-    unroute: () => Promise.resolve(),
+    ...(overrides.routeWebSocket === undefined
+      ? {}
+      : { routeWebSocket: overrides.routeWebSocket }),
     cookies: () => Promise.resolve([...cookies]),
     close: overrides.close ?? (() => Promise.resolve()),
     browser: overrides.browser ?? (() => null),
   };
+}
+
+async function runCloseEscalationCase(
+  prefix: string,
+  close: () => Promise<void>,
+): Promise<void> {
+  const ephemeralRoot = testFolder(prefix);
+  const sleeper = spawn(
+    shellPath,
+    ["-c", "trap '' TERM; echo ready; sleep 30"],
+    {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+  try {
+    await new Promise<void>((resolve) => {
+      sleeper.stdout.once("data", () => resolve());
+    });
+    const page = createFakePage();
+    const fakeContext = createFakeContext(
+      page,
+      [
+        {
+          name: "cpsid_portal",
+          value: "minted_before_escalation",
+          domain: "school.compass.education",
+        },
+      ],
+      {
+        close,
+        browser: () => ({ process: () => sleeper }),
+      },
+    );
+
+    const startedAt = Date.now();
+    const outcome = await runPlaywrightLogin({
+      credentials: createTestCredentials(),
+      chromiumExecutablePath: fakeChromiumPath,
+      timeoutMilliseconds: createTestTimeout(),
+      signal: new AbortController().signal,
+      ephemeralRoot,
+      shutdownMilliseconds: 150,
+      launchContext: () => Promise.resolve(fakeContext),
+    });
+    expect(outcome.kind).toBe("minted");
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+    expect(readdirSync(ephemeralRoot)).toEqual([]);
+
+    await new Promise<void>((resolve) => {
+      if (sleeper.exitCode !== null || sleeper.signalCode !== null) {
+        resolve();
+        return;
+      }
+      sleeper.once("exit", () => resolve());
+    });
+    expect(sleeper.signalCode).toBe("SIGKILL");
+  } finally {
+    if (sleeper.pid !== undefined) {
+      try {
+        process.kill(-sleeper.pid, "SIGKILL");
+      } catch {
+        sleeper.kill("SIGKILL");
+      }
+    }
+    rmSync(ephemeralRoot, { recursive: true, force: true });
+  }
 }
 
 describe("browser login hardening", () => {
@@ -138,8 +234,17 @@ describe("browser login hardening", () => {
     process.env.COMPASS_LOGIN_PASSWORD = "ambient-secret-must-not-leak";
     try {
       let capturedServiceWorkers: string | undefined;
+      let capturedChromiumSandbox: boolean | undefined;
       let capturedEnv: Readonly<Record<string, string>> | undefined;
-      const page = createFakePage();
+      const callOrder: string[] = [];
+      const page = createFakePage({
+        onClick: () => {
+          callOrder.push("click");
+        },
+        onWaitForLoadState: () => {
+          callOrder.push("waitForLoadState");
+        },
+      });
       const fakeContext = createFakeContext(page, [
         {
           name: "cpsid_portal",
@@ -161,6 +266,7 @@ describe("browser login hardening", () => {
         ephemeralRoot,
         launchContext: (_dir, options) => {
           capturedServiceWorkers = options.serviceWorkers;
+          capturedChromiumSandbox = options.chromiumSandbox;
           capturedEnv = options.env;
           return Promise.resolve(fakeContext);
         },
@@ -172,6 +278,8 @@ describe("browser login hardening", () => {
         expect(outcome.session.reveal()).not.toContain("evil_third_party");
       }
       expect(capturedServiceWorkers).toBe("block");
+      expect(capturedChromiumSandbox).toBe(true);
+      expect(callOrder).toEqual(["click", "waitForLoadState"]);
       expect(capturedEnv).toBeDefined();
       expect(capturedEnv?.COMPASS_LOGIN_PASSWORD).toBeUndefined();
       expect(capturedEnv?.PATH).toBe(expectedMinimalPath);
@@ -247,61 +355,128 @@ describe("browser login hardening", () => {
   });
 
   test("kills hung Chromium process group within shutdown grace and wipes ephemeral directory", async () => {
-    const ephemeralRoot = testFolder("pw-hang-close-");
-    const sleeper = spawn(shellPath, ["-c", "trap '' TERM; sleep 30"], {
-      detached: true,
-      stdio: "ignore",
-    });
+    await runCloseEscalationCase(
+      "pw-hang-close-",
+      () => new Promise<void>(() => undefined),
+    );
+  }, 5_000);
+
+  test("escalates to SIGKILL when context.close() rejects while process stays alive", async () => {
+    await runCloseEscalationCase("pw-reject-close-", () =>
+      Promise.reject(new Error("CDP connection lost")),
+    );
+  }, 5_000);
+
+  test("blocks cross-origin WebSockets with unexpected-origin and allows same-origin wss", async () => {
+    const ephemeralRoot = testFolder("pw-ws-guard-");
     try {
-      const page = createFakePage();
+      let wsHandler:
+        | ((ws: FakeWebSocketRoute) => Promise<void> | void)
+        | undefined;
+      const closedCalls: {
+        readonly code?: number;
+        readonly reason?: string;
+      }[] = [];
+      let connectedSameOrigin = false;
+      let connectedCrossOrigin = false;
+
+      const page = createFakePage({
+        onClick: () => {
+          void wsHandler?.({
+            url: () => "wss://school.compass.education/hub",
+            close: (opts) => {
+              closedCalls.push(opts ?? {});
+              return Promise.resolve();
+            },
+            connectToServer: () => {
+              connectedSameOrigin = true;
+              return undefined;
+            },
+          });
+          void wsHandler?.({
+            url: () => "wss://evil.invalid/steal",
+            close: (opts) => {
+              closedCalls.push(opts ?? {});
+              return Promise.resolve();
+            },
+            connectToServer: () => {
+              connectedCrossOrigin = true;
+              return undefined;
+            },
+          });
+        },
+      });
       const fakeContext = createFakeContext(
         page,
         [
           {
             name: "cpsid_portal",
-            value: "minted_before_hang",
+            value: "should_not_mint_after_ws",
             domain: "school.compass.education",
           },
         ],
         {
-          close: () => new Promise<void>(() => undefined),
-          browser: () => ({ process: () => sleeper }),
+          routeWebSocket: (_pattern, handler) => {
+            wsHandler = handler;
+            return Promise.resolve();
+          },
         },
       );
 
-      const startedAt = Date.now();
       const outcome = await runPlaywrightLogin({
         credentials: createTestCredentials(),
         chromiumExecutablePath: fakeChromiumPath,
         timeoutMilliseconds: createTestTimeout(),
         signal: new AbortController().signal,
         ephemeralRoot,
-        shutdownMilliseconds: 150,
         launchContext: () => Promise.resolve(fakeContext),
       });
-      const elapsed = Date.now() - startedAt;
 
-      expect(outcome.kind).toBe("minted");
-      expect(elapsed).toBeLessThan(3_000);
-      expect(readdirSync(ephemeralRoot)).toEqual([]);
-
-      await new Promise<void>((resolve) => {
-        if (sleeper.exitCode !== null || sleeper.signalCode !== null) {
-          resolve();
-          return;
-        }
-        sleeper.once("exit", () => resolve());
+      expect(connectedSameOrigin).toBe(true);
+      expect(connectedCrossOrigin).toBe(false);
+      expect(closedCalls).toEqual([
+        { code: 1008, reason: "Cross-origin WebSocket blocked" },
+      ]);
+      expect(outcome).toEqual({
+        kind: "unexpected-origin",
+        detail: "Blocked cross-origin navigation to wss://evil.invalid.",
       });
-      expect(sleeper.signalCode).toBe("SIGKILL");
     } finally {
-      if (sleeper.pid !== undefined) {
-        try {
-          process.kill(-sleeper.pid, "SIGKILL");
-        } catch {
-          sleeper.kill("SIGKILL");
-        }
-      }
       rmSync(ephemeralRoot, { recursive: true, force: true });
     }
-  }, 5_000);
+  });
+
+  test("detects visible MFA challenge marker even when an earlier match is hidden", async () => {
+    const ephemeralRoot = testFolder("pw-multi-mfa-");
+    try {
+      const page = createFakePage({
+        selectorVisibility: {
+          "#mfa-challenge": (submitted) => (submitted ? [false, true] : []),
+        },
+      });
+      const fakeContext = createFakeContext(page, [
+        {
+          name: "cpsid_portal",
+          value: "should_not_mint_mfa",
+          domain: "school.compass.education",
+        },
+      ]);
+
+      const outcome = await runPlaywrightLogin({
+        credentials: createTestCredentials(),
+        chromiumExecutablePath: fakeChromiumPath,
+        timeoutMilliseconds: createTestTimeout(),
+        signal: new AbortController().signal,
+        ephemeralRoot,
+        launchContext: () => Promise.resolve(fakeContext),
+      });
+
+      expect(outcome).toEqual({
+        kind: "mfa-wall",
+        detail: "Portal requested MFA verification.",
+      });
+    } finally {
+      rmSync(ephemeralRoot, { recursive: true, force: true });
+    }
+  });
 });

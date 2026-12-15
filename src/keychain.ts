@@ -8,6 +8,7 @@ const encodedPrefix = "b64:";
 const defaultTimeoutMilliseconds = 10_000;
 const defaultShutdownMilliseconds = 1_000;
 const defaultOutputLimitBytes = 4_096;
+const maxSecurityCommandBytes = 4_095;
 
 export type KeychainAdapter = (
   origin: PortalOrigin,
@@ -50,6 +51,11 @@ export function securityKeychainAdapter(
 
   return async (origin, session, signal): Promise<RuleCheck<true>> => {
     const commandLine = formatSecurityInput(origin, session);
+    if (Buffer.byteLength(commandLine, "utf8") >= maxSecurityCommandBytes) {
+      return ruleRefusal(
+        "Keychain command exceeds macOS security -i 4095-byte line limit.",
+      );
+    }
     let result;
     try {
       result = await runProcessGroup({
