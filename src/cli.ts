@@ -20,7 +20,15 @@ void contractFor({
 });
 
 function defaultConfigPath(): string {
-  return join("/", "usr", "local", "etc", "compass", "login.json");
+  return join(
+    "/",
+    "usr",
+    "local",
+    "etc",
+    "nathanvale.com",
+    "compass",
+    "login.json",
+  );
 }
 
 function writeAndDrainStderr(line: string): Promise<void> {
