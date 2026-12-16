@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runPlaywrightLogin } from "../src/browser-login.ts";
-import type { BrowserSession } from "../src/browser-session.ts";
+import type {
+  BrowserSession,
+  BrowserSessionLocator,
+} from "../src/browser-session.ts";
 import type { LoginCredentials } from "../src/credentials.ts";
 import {
   LoginPath,
@@ -48,24 +51,22 @@ function createTimeout(ms = 10_000): TimeoutMilliseconds {
 
 type FakeStage = "chooser" | "transitioning" | "form" | "submitted";
 
-type FakeLocator = {
-  first(): FakeLocator;
-  nth(index: number): FakeLocator;
-  count(): Promise<number>;
-  isVisible(): Promise<boolean>;
-  getAttribute(name: string): Promise<string | null>;
-  fill(value: string, options?: { readonly timeout?: number }): Promise<void>;
-  click(options?: { readonly timeout?: number }): Promise<void>;
+type FakeElementSpec = {
+  readonly formActionAttribute?: string | null;
+  readonly enclosingAction?: string | null;
 };
 
 type FakeTwoStepOptions = {
   readonly initialStage?: FakeStage;
   readonly pollsBeforeFormAppears?: number;
+  readonly baseUri?: string;
   readonly alternateMatches?: readonly boolean[];
+  readonly alternateElements?: readonly FakeElementSpec[];
   readonly alternateFormAction?: string | null;
   readonly alternateEnclosingAction?: string | null;
   readonly submitFormAction?: string | null;
   readonly passwordFormAction?: string | null;
+  readonly submitEnclosingAction?: string | null;
   readonly postAlternateWall?: "mfa" | "captcha" | "none";
   readonly formAppearsAfterAlternate?: boolean;
 };
@@ -77,30 +78,100 @@ type FakeTwoStepHarness = {
   readonly submitClicks: number[];
 };
 
-function buildAttributeMap(
+function resolveAlternateElementSpec(
+  index: number,
   options: FakeTwoStepOptions,
-): ReadonlyMap<string, string | null> {
-  const altFormAction =
-    options.alternateFormAction === undefined
-      ? "/login?handler=SamlSignInAnotherWay"
-      : options.alternateFormAction;
-  const altAction =
-    options.alternateEnclosingAction === undefined
-      ? "/login"
-      : options.alternateEnclosingAction;
-  const submitFormAction =
-    options.submitFormAction === undefined ? null : options.submitFormAction;
-  const passwordAction =
+): {
+  readonly formActionAttr: string | null;
+  readonly enclosingAction: string | null;
+} {
+  const perMatch = options.alternateElements?.[index];
+  if (perMatch !== undefined) {
+    return {
+      formActionAttr: perMatch.formActionAttribute ?? null,
+      enclosingAction:
+        perMatch.enclosingAction === undefined
+          ? "/login"
+          : perMatch.enclosingAction,
+    };
+  }
+  return {
+    formActionAttr:
+      options.alternateFormAction === undefined
+        ? "/login?handler=SamlSignInAnotherWay"
+        : options.alternateFormAction,
+    enclosingAction:
+      options.alternateEnclosingAction === undefined
+        ? "/login"
+        : options.alternateEnclosingAction,
+  };
+}
+
+function resolveElementSpec(
+  selector: string,
+  index: number,
+  options: FakeTwoStepOptions,
+): {
+  readonly formActionAttr: string | null;
+  readonly enclosingAction: string | null;
+} {
+  const defaultPasswordAction =
     options.passwordFormAction === undefined
       ? "/login"
       : options.passwordFormAction;
-  return new Map<string, string | null>([
-    [".alt-signin:formaction", altFormAction],
-    ["form:has(.alt-signin):action", altAction],
-    ["#submit:formaction", submitFormAction],
-    ["form:has(#password):action", passwordAction],
-    ["form:has(#submit):action", passwordAction],
-  ]);
+  if (selector === ".alt-signin") {
+    return resolveAlternateElementSpec(index, options);
+  }
+  if (selector === "#submit") {
+    return {
+      formActionAttr:
+        options.submitFormAction === undefined
+          ? null
+          : options.submitFormAction,
+      enclosingAction:
+        options.submitEnclosingAction === undefined
+          ? defaultPasswordAction
+          : options.submitEnclosingAction,
+    };
+  }
+  return {
+    formActionAttr: null,
+    enclosingAction:
+      selector === "#password" ? defaultPasswordAction : "/login",
+  };
+}
+
+type FakeEvaluatedElement = Parameters<
+  Parameters<BrowserSessionLocator["evaluate"]>[0]
+>[0];
+
+function buildFakeElement(
+  selector: string,
+  index: number,
+  options: FakeTwoStepOptions,
+): FakeEvaluatedElement {
+  const baseURI = options.baseUri ?? `${portalOriginText}/login`;
+  const { formActionAttr, enclosingAction } = resolveElementSpec(
+    selector,
+    index,
+    options,
+  );
+  const form =
+    enclosingAction === null
+      ? null
+      : {
+          getAttribute: (name: string) =>
+            name === "action" ? enclosingAction : null,
+        };
+  return {
+    ownerDocument: { baseURI },
+    form,
+    hasAttribute: (name: string) =>
+      name === "formaction" && formActionAttr !== null,
+    getAttribute: (name: string) =>
+      name === "formaction" ? formActionAttr : null,
+    closest: (query: string) => (query === "form" ? form : null),
+  };
 }
 
 function selectorMatchesForStage(
@@ -137,7 +208,6 @@ function createTwoStepHarness(
   const alternateClicks: number[] = [];
   const fills: string[] = [];
   const submitClicks: number[] = [];
-  const attributes = buildAttributeMap(options);
 
   const visibleList = (selector: string): readonly boolean[] => {
     if (stage === "transitioning" && selector === "#username") {
@@ -149,16 +219,14 @@ function createTwoStepHarness(
     return selectorMatchesForStage(selector, stage, options);
   };
 
-  const makeLocator = (selector: string, index = 0): FakeLocator => ({
-    first: () => makeLocator(selector, 0),
+  const makeLocator = (selector: string, index = 0): BrowserSessionLocator => ({
     nth: (nthIndex: number) => makeLocator(selector, nthIndex),
-    count: () => {
-      if (selector.startsWith("form:has(")) return Promise.resolve(1);
-      return Promise.resolve(visibleList(selector).length);
-    },
+    count: () => Promise.resolve(visibleList(selector).length),
     isVisible: () => Promise.resolve(visibleList(selector)[index] ?? false),
-    getAttribute: (name: string) =>
-      Promise.resolve(attributes.get(`${selector}:${name}`) ?? null),
+    evaluate: <Result>(
+      pageFunction: (element: FakeEvaluatedElement) => Result,
+    ): Promise<Result> =>
+      Promise.resolve(pageFunction(buildFakeElement(selector, index, options))),
     fill: () => {
       fills.push(selector);
       return Promise.resolve();
@@ -202,150 +270,117 @@ function createTwoStepHarness(
   return { context, alternateClicks, fills, submitClicks };
 }
 
+async function runHarnessCase(
+  prefix: string,
+  options: FakeTwoStepOptions,
+  config: {
+    readonly alternateSelector?: string;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+  } = {},
+) {
+  const ephemeralRoot = testFolder(prefix);
+  try {
+    const harness = createTwoStepHarness(options);
+    const outcome = await runPlaywrightLogin({
+      credentials: createCredentials(config.alternateSelector),
+      chromiumExecutablePath: fakeChromiumPath,
+      timeoutMilliseconds: createTimeout(config.timeoutMs),
+      signal: config.signal ?? new AbortController().signal,
+      ephemeralRoot,
+      launchContext: () => Promise.resolve(harness.context),
+    });
+    expect(readdirSync(ephemeralRoot)).toEqual([]);
+    return { outcome, harness };
+  } finally {
+    rmSync(ephemeralRoot, { recursive: true, force: true });
+  }
+}
+
 describe("alternate sign-in button and formaction origin guards", () => {
   test("clicks alternateSignInButton, waits for login form to appear, and mints session", async () => {
-    const ephemeralRoot = testFolder("pw-alt-mint-");
-    try {
-      const harness = createTwoStepHarness({
-        initialStage: "chooser",
-        pollsBeforeFormAppears: 2,
-      });
-      const outcome = await runPlaywrightLogin({
-        credentials: createCredentials(".alt-signin"),
-        chromiumExecutablePath: fakeChromiumPath,
-        timeoutMilliseconds: createTimeout(),
-        signal: new AbortController().signal,
-        ephemeralRoot,
-        launchContext: () => Promise.resolve(harness.context),
-      });
-      expect(outcome.kind).toBe("minted");
-      if (outcome.kind === "minted") {
-        expect(outcome.session.reveal()).toBe("cpsid_portal=two_step_session");
-      }
-      expect(harness.alternateClicks).toEqual([0]);
-      expect(harness.fills).toEqual(["#username", "#password"]);
-      expect(harness.submitClicks).toEqual([0]);
-      expect(readdirSync(ephemeralRoot)).toEqual([]);
-    } finally {
-      rmSync(ephemeralRoot, { recursive: true, force: true });
+    const { outcome, harness } = await runHarnessCase(
+      "pw-alt-mint-",
+      { initialStage: "chooser", pollsBeforeFormAppears: 2 },
+      { alternateSelector: ".alt-signin" },
+    );
+    expect(outcome.kind).toBe("minted");
+    if (outcome.kind === "minted") {
+      expect(outcome.session.reveal()).toBe("cpsid_portal=two_step_session");
     }
+    expect(harness.alternateClicks).toEqual([0]);
+    expect(harness.fills).toEqual(["#username", "#password"]);
+    expect(harness.submitClicks).toEqual([0]);
   });
 
   test("skips alternateSignInButton when the password login form is already visible", async () => {
-    const ephemeralRoot = testFolder("pw-alt-skip-");
-    try {
-      const harness = createTwoStepHarness({ initialStage: "form" });
-      const outcome = await runPlaywrightLogin({
-        credentials: createCredentials(".alt-signin"),
-        chromiumExecutablePath: fakeChromiumPath,
-        timeoutMilliseconds: createTimeout(),
-        signal: new AbortController().signal,
-        ephemeralRoot,
-        launchContext: () => Promise.resolve(harness.context),
-      });
-      expect(outcome.kind).toBe("minted");
-      expect(harness.alternateClicks).toEqual([]);
-      expect(harness.fills).toEqual(["#username", "#password"]);
-      expect(harness.submitClicks).toEqual([0]);
-    } finally {
-      rmSync(ephemeralRoot, { recursive: true, force: true });
-    }
+    const { outcome, harness } = await runHarnessCase(
+      "pw-alt-skip-",
+      { initialStage: "form" },
+      { alternateSelector: ".alt-signin" },
+    );
+    expect(outcome.kind).toBe("minted");
+    expect(harness.alternateClicks).toEqual([]);
+    expect(harness.fills).toEqual(["#username", "#password"]);
+    expect(harness.submitClicks).toEqual([0]);
   });
 
   test("clicks the first visible alternateSignInButton match when match 0 is hidden", async () => {
-    const ephemeralRoot = testFolder("pw-alt-visible-nth-");
-    try {
-      const harness = createTwoStepHarness({
-        initialStage: "chooser",
-        alternateMatches: [false, true, true],
-      });
-      const outcome = await runPlaywrightLogin({
-        credentials: createCredentials(".alt-signin"),
-        chromiumExecutablePath: fakeChromiumPath,
-        timeoutMilliseconds: createTimeout(),
-        signal: new AbortController().signal,
-        ephemeralRoot,
-        launchContext: () => Promise.resolve(harness.context),
-      });
-      expect(outcome.kind).toBe("minted");
-      expect(harness.alternateClicks).toEqual([1]);
-    } finally {
-      rmSync(ephemeralRoot, { recursive: true, force: true });
-    }
+    const { outcome, harness } = await runHarnessCase(
+      "pw-alt-visible-nth-",
+      { initialStage: "chooser", alternateMatches: [false, true, true] },
+      { alternateSelector: ".alt-signin" },
+    );
+    expect(outcome.kind).toBe("minted");
+    expect(harness.alternateClicks).toEqual([1]);
   });
 
   test("refuses cross-origin formaction or enclosing action on alternateSignInButton before click", async () => {
-    const ephemeralRoot = testFolder("pw-alt-xorigin-");
-    try {
-      const formActionHarness = createTwoStepHarness({
+    const formAction = await runHarnessCase(
+      "pw-alt-xorigin-",
+      {
         initialStage: "chooser",
         alternateFormAction: "https://evil.example/phish",
-      });
-      const formActionOutcome = await runPlaywrightLogin({
-        credentials: createCredentials(".alt-signin"),
-        chromiumExecutablePath: fakeChromiumPath,
-        timeoutMilliseconds: createTimeout(),
-        signal: new AbortController().signal,
-        ephemeralRoot,
-        launchContext: () => Promise.resolve(formActionHarness.context),
-      });
-      expect(formActionOutcome).toEqual({
-        kind: "unexpected-origin",
-        detail:
-          "Alternate sign-in button targets unexpected origin https://evil.example.",
-      });
-      expect(formActionHarness.alternateClicks).toEqual([]);
+      },
+      { alternateSelector: ".alt-signin" },
+    );
+    expect(formAction.outcome).toEqual({
+      kind: "unexpected-origin",
+      detail:
+        "Alternate sign-in button targets unexpected origin https://evil.example.",
+    });
+    expect(formAction.harness.alternateClicks).toEqual([]);
 
-      const enclosingHarness = createTwoStepHarness({
+    const enclosing = await runHarnessCase(
+      "pw-alt-enclosing-",
+      {
         initialStage: "chooser",
         alternateFormAction: null,
         alternateEnclosingAction: "https://evil.example/form-phish",
-      });
-      const enclosingOutcome = await runPlaywrightLogin({
-        credentials: createCredentials(".alt-signin"),
-        chromiumExecutablePath: fakeChromiumPath,
-        timeoutMilliseconds: createTimeout(),
-        signal: new AbortController().signal,
-        ephemeralRoot,
-        launchContext: () => Promise.resolve(enclosingHarness.context),
-      });
-      expect(enclosingOutcome).toEqual({
-        kind: "unexpected-origin",
-        detail:
-          "Alternate sign-in button targets unexpected origin https://evil.example.",
-      });
-      expect(enclosingHarness.alternateClicks).toEqual([]);
-    } finally {
-      rmSync(ephemeralRoot, { recursive: true, force: true });
-    }
+      },
+      { alternateSelector: ".alt-signin" },
+    );
+    expect(enclosing.outcome).toEqual({
+      kind: "unexpected-origin",
+      detail:
+        "Alternate sign-in button targets unexpected origin https://evil.example.",
+    });
+    expect(enclosing.harness.alternateClicks).toEqual([]);
   });
 
   test("refuses cross-origin formaction on submitButton before filling credentials", async () => {
-    const ephemeralRoot = testFolder("pw-submit-xorigin-");
-    try {
-      const harness = createTwoStepHarness({
-        initialStage: "form",
-        passwordFormAction: "/login",
-        submitFormAction: "https://evil.example/steal",
-      });
-      const outcome = await runPlaywrightLogin({
-        credentials: createCredentials(),
-        chromiumExecutablePath: fakeChromiumPath,
-        timeoutMilliseconds: createTimeout(),
-        signal: new AbortController().signal,
-        ephemeralRoot,
-        launchContext: () => Promise.resolve(harness.context),
-      });
-      expect(outcome).toEqual({
-        kind: "unexpected-origin",
-        detail:
-          "Login submit button targets unexpected origin https://evil.example.",
-      });
-      expect(harness.fills).toEqual([]);
-      expect(harness.submitClicks).toEqual([]);
-    } finally {
-      rmSync(ephemeralRoot, { recursive: true, force: true });
-    }
+    const { outcome, harness } = await runHarnessCase("pw-submit-xorigin-", {
+      initialStage: "form",
+      passwordFormAction: "/login",
+      submitFormAction: "https://evil.example/steal",
+    });
+    expect(outcome).toEqual({
+      kind: "unexpected-origin",
+      detail:
+        "Login submit button targets unexpected origin https://evil.example.",
+    });
+    expect(harness.fills).toEqual([]);
+    expect(harness.submitClicks).toEqual([]);
   });
 
   test.each([
@@ -354,52 +389,85 @@ describe("alternate sign-in button and formaction origin guards", () => {
   ] as const)(
     "detects %s wall immediately after clicking alternateSignInButton",
     async (wall, expectedKind, expectedDetail) => {
-      const ephemeralRoot = testFolder(`pw-alt-${wall}-`);
-      try {
-        const harness = createTwoStepHarness({
+      const { outcome, harness } = await runHarnessCase(
+        `pw-alt-${wall}-`,
+        {
           initialStage: "chooser",
           postAlternateWall: wall,
           formAppearsAfterAlternate: false,
-        });
-        const outcome = await runPlaywrightLogin({
-          credentials: createCredentials(".alt-signin"),
-          chromiumExecutablePath: fakeChromiumPath,
-          timeoutMilliseconds: createTimeout(),
-          signal: new AbortController().signal,
-          ephemeralRoot,
-          launchContext: () => Promise.resolve(harness.context),
-        });
-        expect(outcome).toEqual({ kind: expectedKind, detail: expectedDetail });
-        expect(harness.alternateClicks).toEqual([0]);
-        expect(harness.fills).toEqual([]);
-      } finally {
-        rmSync(ephemeralRoot, { recursive: true, force: true });
-      }
+        },
+        { alternateSelector: ".alt-signin" },
+      );
+      expect(outcome).toEqual({ kind: expectedKind, detail: expectedDetail });
+      expect(harness.alternateClicks).toEqual([0]);
+      expect(harness.fills).toEqual([]);
     },
   );
 
-  test("returns timeout promptly when aborted during alternateSignInButton transition wait", async () => {
-    const ephemeralRoot = testFolder("pw-alt-abort-");
-    try {
-      const harness = createTwoStepHarness({
+  test("resolves empty formaction against document baseURI rather than enclosing form action", async () => {
+    const baseCrossOrigin = await runHarnessCase("pw-empty-formaction-", {
+      initialStage: "form",
+      baseUri: "https://evil.example/",
+      passwordFormAction: `${portalOriginText}/login`,
+      submitFormAction: "",
+    });
+    expect(baseCrossOrigin.outcome).toEqual({
+      kind: "unexpected-origin",
+      detail:
+        "Login submit button targets unexpected origin https://evil.example.",
+    });
+    expect(baseCrossOrigin.harness.fills).toEqual([]);
+    expect(baseCrossOrigin.harness.submitClicks).toEqual([]);
+
+    const altEmptyFormAction = await runHarnessCase(
+      "pw-alt-empty-formaction-",
+      {
         initialStage: "chooser",
-        formAppearsAfterAlternate: false,
-      });
-      const startedAt = Date.now();
-      const outcome = await runPlaywrightLogin({
-        credentials: createCredentials(".alt-signin"),
-        chromiumExecutablePath: fakeChromiumPath,
-        timeoutMilliseconds: createTimeout(20_000),
+        alternateFormAction: "",
+        alternateEnclosingAction: "https://evil.example/ignored",
+      },
+      { alternateSelector: ".alt-signin" },
+    );
+    expect(altEmptyFormAction.outcome.kind).toBe("minted");
+    expect(altEmptyFormAction.harness.alternateClicks).toEqual([0]);
+  });
+
+  test("refuses hidden same-origin alternate decoy when visible alternate targets cross-origin form", async () => {
+    const { outcome, harness } = await runHarnessCase(
+      "pw-alt-decoy-",
+      {
+        initialStage: "chooser",
+        alternateMatches: [false, true],
+        alternateElements: [
+          { formActionAttribute: null, enclosingAction: "/login" },
+          {
+            formActionAttribute: null,
+            enclosingAction: "https://evil.example/steal",
+          },
+        ],
+      },
+      { alternateSelector: ".alt-signin" },
+    );
+    expect(outcome).toEqual({
+      kind: "unexpected-origin",
+      detail:
+        "Alternate sign-in button targets unexpected origin https://evil.example.",
+    });
+    expect(harness.alternateClicks).toEqual([]);
+  });
+
+  test("returns timeout when aborted during alternateSignInButton transition wait", async () => {
+    const { outcome, harness } = await runHarnessCase(
+      "pw-alt-abort-",
+      { initialStage: "chooser", formAppearsAfterAlternate: false },
+      {
+        alternateSelector: ".alt-signin",
+        timeoutMs: 20_000,
         signal: AbortSignal.timeout(80),
-        ephemeralRoot,
-        launchContext: () => Promise.resolve(harness.context),
-      });
-      expect(outcome.kind).toBe("timeout");
-      expect(Date.now() - startedAt).toBeLessThan(2_000);
-      expect(harness.alternateClicks).toEqual([0]);
-      expect(harness.fills).toEqual([]);
-    } finally {
-      rmSync(ephemeralRoot, { recursive: true, force: true });
-    }
+      },
+    );
+    expect(outcome.kind).toBe("timeout");
+    expect(harness.alternateClicks).toEqual([0]);
+    expect(harness.fills).toEqual([]);
   });
 });

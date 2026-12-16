@@ -13,11 +13,22 @@ type BrowserSessionCookie = {
 };
 
 export type BrowserSessionLocator = {
-  first(): BrowserSessionLocator;
   nth(index: number): BrowserSessionLocator;
   count(): Promise<number>;
   isVisible(): Promise<boolean>;
-  getAttribute(name: string): Promise<string | null>;
+  evaluate<Result>(
+    pageFunction: (element: {
+      readonly ownerDocument: { readonly baseURI: string } | null;
+      readonly form?: {
+        getAttribute(name: string): string | null;
+      } | null;
+      hasAttribute(name: string): boolean;
+      getAttribute(name: string): string | null;
+      closest(
+        selector: string,
+      ): { getAttribute(name: string): string | null } | null;
+    }) => Result,
+  ): Promise<Result>;
   fill(value: string, options?: { readonly timeout?: number }): Promise<void>;
   click(options?: { readonly timeout?: number }): Promise<void>;
 };

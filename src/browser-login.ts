@@ -3,10 +3,11 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import type { PreSubmitRefusal } from "./browser-login-selectors.ts";
 import {
   checkBrowserOriginGuard,
+  checkVisibleSelector,
   readBrowserLoginLocators,
-  readVisibleBrowserLocator,
 } from "./browser-login-selectors.ts";
 import type {
   BrowserOriginGuard,
@@ -35,13 +36,9 @@ const tlsErrorMarkers = [
 ];
 
 export type BrowserLoginRefusal =
-  | { readonly kind: "mfa-wall"; readonly detail: string }
-  | { readonly kind: "captcha-wall"; readonly detail: string }
-  | { readonly kind: "selector-drift"; readonly detail: string }
-  | { readonly kind: "unexpected-origin"; readonly detail: string }
+  | PreSubmitRefusal
   | { readonly kind: "credentials-rejected"; readonly detail: string }
-  | { readonly kind: "tls-error"; readonly detail: string }
-  | { readonly kind: "timeout"; readonly detail: string };
+  | { readonly kind: "tls-error"; readonly detail: string };
 
 export type BrowserLoginOutcome =
   | { readonly kind: "minted"; readonly session: RedactedSession }
@@ -89,14 +86,6 @@ function cookieMatchesHost(
   );
 }
 
-async function hasVisibleSelector(
-  page: BrowserSessionHost,
-  selector: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  return (await readVisibleBrowserLocator(page, selector, signal)) !== null;
-}
-
 async function inspectPostLoginPage(
   page: BrowserSessionHost,
   credentials: LoginCredentials,
@@ -110,21 +99,27 @@ async function inspectPostLoginPage(
     false,
   );
   if (originFailure !== null) return originFailure;
-  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker, signal))
+  if (await checkVisibleSelector(page, credentials.selectors.mfaMarker, signal))
     return { kind: "mfa-wall", detail: "Portal requested MFA verification." };
   if (
-    await hasVisibleSelector(page, credentials.selectors.captchaMarker, signal)
+    await checkVisibleSelector(
+      page,
+      credentials.selectors.captchaMarker,
+      signal,
+    )
   )
     return {
       kind: "captcha-wall",
       detail: "Portal requested CAPTCHA verification.",
     };
-  if (await hasVisibleSelector(page, credentials.selectors.errorMarker, signal))
+  if (
+    await checkVisibleSelector(page, credentials.selectors.errorMarker, signal)
+  )
     return {
       kind: "credentials-rejected",
       detail: "Portal rejected the supplied credentials.",
     };
-  const passwordStillPresent = await hasVisibleSelector(
+  const passwordStillPresent = await checkVisibleSelector(
     page,
     credentials.selectors.passwordInput,
     signal,
@@ -135,7 +130,7 @@ async function inspectPostLoginPage(
       detail: "Password input remained visible after login submission.",
     };
   }
-  const postLoginVisible = await hasVisibleSelector(
+  const postLoginVisible = await checkVisibleSelector(
     page,
     credentials.selectors.postLoginMarker,
     signal,

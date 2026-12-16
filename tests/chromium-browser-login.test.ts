@@ -14,10 +14,16 @@ import { securityKeychainAdapter } from "../src/keychain.ts";
 import { runLoginHelper } from "../src/login-helper.ts";
 import type { ReadAcl } from "../src/root-config.ts";
 import { IsoTimestamp, readRuleEntry } from "../src/rules.ts";
-import type { ChromiumPortalFixture } from "./support/chromium-portal-fixture.ts";
+import type {
+  BypassScenario,
+  ChromiumPortalFixture,
+} from "./support/chromium-portal-fixture.ts";
 import {
   createChromiumPortalFixture,
   readRequestBody,
+  renderBypassScenario,
+  renderLoginForm,
+  renderSsoChooser,
 } from "./support/chromium-portal-fixture.ts";
 import { testFolder } from "./support/test-folder.ts";
 
@@ -31,7 +37,8 @@ type Scenario =
   | "wrong-password"
   | "selector-drift"
   | "two-step-saml"
-  | "two-step-cross-origin";
+  | "two-step-cross-origin"
+  | BypassScenario;
 
 const fixedClock = (): IsoTimestamp => {
   const parsed = IsoTimestamp.parse("2026-12-15T12:00:00.000Z");
@@ -56,30 +63,6 @@ const defaultSelectors = {
   captchaMarker: "#captcha-challenge",
   errorMarker: "#login-error",
 };
-
-function renderLoginForm(
-  action: string,
-  extraScript = "",
-  submitMarkup = '<button id="submit" type="submit">Sign in</button>',
-): string {
-  return `<!doctype html><html><body>
-    <form method="POST" action="${action}">
-      <input id="username" name="username" type="text" />
-      <input id="password" name="password" type="password" />
-      ${submitMarkup}
-    </form>
-    ${extraScript}
-  </body></html>`;
-}
-
-function renderSsoChooser(alternateFormAction: string): string {
-  return `<!doctype html><html><body>
-    <form method="POST" action="/login">
-      <button id="sso-button" type="submit">Sign in with SSO</button>
-      <input type="submit" class="alt-signin" value="Sign in another way" formaction="${alternateFormAction}" />
-    </form>
-  </body></html>`;
-}
 
 let envFixture: ChromiumPortalFixture | undefined;
 let activeScenario: Scenario = "happy";
@@ -137,6 +120,11 @@ function handlePostLogin(res: ServerResponse): void {
       return;
     case "cross-origin-post":
     case "two-step-cross-origin":
+    case "decoy-hidden-form":
+    case "form-attribute-redirect":
+    case "base-href-relative-action":
+    case "decoy-hidden-alternate":
+    case "empty-formaction-base-href":
       res.writeHead(400);
       res.end("unexpected post");
       return;
@@ -155,6 +143,23 @@ function handleGetLogin(res: ServerResponse): void {
   }
   if (activeScenario === "two-step-cross-origin") {
     res.end(renderSsoChooser(`${requireFixture().crossOriginText}/steal`));
+    return;
+  }
+  if (
+    activeScenario === "decoy-hidden-form" ||
+    activeScenario === "form-attribute-redirect" ||
+    activeScenario === "base-href-relative-action" ||
+    activeScenario === "decoy-hidden-alternate" ||
+    activeScenario === "empty-formaction-base-href"
+  ) {
+    const env = requireFixture();
+    res.end(
+      renderBypassScenario(
+        activeScenario,
+        env.portalOriginText,
+        env.crossOriginText,
+      ),
+    );
     return;
   }
   const extraScript =
@@ -294,40 +299,68 @@ function assertExpectedExit(
   expect(exitCode, stderrText).toBe(expectedExit);
 }
 
+async function runScenarioCase(
+  caseName: string,
+  scenario: Scenario,
+  secretPassword: string,
+  options: {
+    readonly includeSpki?: boolean;
+    readonly selectorOverrides?: Readonly<Record<string, string>>;
+  } = {},
+) {
+  const env = requireFixture();
+  activeScenario = scenario;
+  env.resetCrossOriginHits();
+  const caseRoot = join(env.suiteRoot, caseName);
+  mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
+  const fixture = setupCaseFixture(caseRoot, options.selectorOverrides ?? {});
+  try {
+    const result = await runIntegrationCase(
+      fixture,
+      secretPassword,
+      options.includeSpki ?? true,
+    );
+    expect(result.stderrText).not.toContain(secretPassword);
+    expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
+    const keychainLine =
+      result.exitCode === 0
+        ? readFileSync(fixture.capturedKeychainPath, "utf8")
+        : "";
+    return { ...result, keychainLine };
+  } finally {
+    rmSync(fixture.ephemeralRoot, { recursive: true, force: true });
+  }
+}
+
+function assertMintedGoldenSession(
+  exitCode: number,
+  stderrText: string,
+  keychainLine: string,
+): void {
+  assertExpectedExit(exitCode, 0, stderrText);
+  expect(JSON.parse(stderrText.trim())).toEqual({
+    outcome: "minted",
+    code: null,
+    repair: null,
+  });
+  expect(stderrText).not.toContain("golden_session_42");
+  const expectedEncoded = Buffer.from(
+    "cpsid_portal=golden_session_42",
+    "utf8",
+  ).toString("base64");
+  expect(keychainLine).toBe(
+    `add-generic-password -U -s "compass.session" -a "${requireFixture().portalOriginText}" -w "b64:${expectedEncoded}"\n`,
+  );
+}
+
 describe("Chromium loopback HTTPS integration", () => {
   test("mints session cookie, writes compass.session golden vector, wipes ephemeral profile, and prints 0 secret bytes", async () => {
-    const env = requireFixture();
-    activeScenario = "happy";
-    const caseRoot = join(env.suiteRoot, "case-happy");
-    mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
-    const fixture = setupCaseFixture(caseRoot);
-    try {
-      const secretPassword = "very-secret-portal-password";
-      const { exitCode, stderrText } = await runIntegrationCase(
-        fixture,
-        secretPassword,
-        true,
-      );
-      assertExpectedExit(exitCode, 0, stderrText);
-      expect(JSON.parse(stderrText.trim())).toEqual({
-        outcome: "minted",
-        code: null,
-        repair: null,
-      });
-      expect(stderrText).not.toContain(secretPassword);
-      expect(stderrText).not.toContain("golden_session_42");
-      expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
-
-      const expectedEncoded = Buffer.from(
-        "cpsid_portal=golden_session_42",
-        "utf8",
-      ).toString("base64");
-      expect(readFileSync(fixture.capturedKeychainPath, "utf8")).toBe(
-        `add-generic-password -U -s "compass.session" -a "${requireFixture().portalOriginText}" -w "b64:${expectedEncoded}"\n`,
-      );
-    } finally {
-      rmSync(fixture.ephemeralRoot, { recursive: true, force: true });
-    }
+    const { exitCode, stderrText, keychainLine } = await runScenarioCase(
+      "case-happy",
+      "happy",
+      "very-secret-portal-password",
+    );
+    assertMintedGoldenSession(exitCode, stderrText, keychainLine);
   }, 30_000);
 
   test.each([
@@ -364,91 +397,85 @@ describe("Chromium loopback HTTPS integration", () => {
       expectedOutcome,
       expectedCode,
     ) => {
-      activeScenario = scenario;
-      const caseRoot = join(
-        requireFixture().suiteRoot,
+      const { exitCode, stderrText } = await runScenarioCase(
         `case-${scenario}-${includeSpki ? "spki" : "nospki"}`,
+        scenario,
+        "never-leak-this-password",
+        { includeSpki },
       );
-      mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
-      const fixture = setupCaseFixture(caseRoot);
-      try {
-        const secretPassword = "never-leak-this-password";
-        const { exitCode, stderrText } = await runIntegrationCase(
-          fixture,
-          secretPassword,
-          includeSpki,
+      assertExpectedExit(exitCode, expectedExit, stderrText);
+      const parsed: unknown = JSON.parse(stderrText.trim());
+      expect(parsed).toMatchObject({
+        outcome: expectedOutcome,
+        code: expectedCode,
+      });
+      if (scenario === "cross-origin-post") {
+        expect(String(readRuleEntry(parsed, "repair"))).toContain(
+          "Blocked cross-origin POST",
         );
-        assertExpectedExit(exitCode, expectedExit, stderrText);
-        const parsed: unknown = JSON.parse(stderrText.trim());
-        expect(parsed).toMatchObject({
-          outcome: expectedOutcome,
-          code: expectedCode,
-        });
-        if (scenario === "cross-origin-post") {
-          expect(String(readRuleEntry(parsed, "repair"))).toContain(
-            "Blocked cross-origin POST",
-          );
-        }
-        expect(stderrText).not.toContain(secretPassword);
-        expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
-      } finally {
-        rmSync(fixture.ephemeralRoot, { recursive: true, force: true });
       }
     },
     30_000,
   );
 
   test("completes two-step SAML chooser via alternateSignInButton and mints compass.session", async () => {
-    const env = requireFixture();
-    activeScenario = "two-step-saml";
-    const caseRoot = join(env.suiteRoot, "case-two-step-saml");
-    mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
-    const fixture = setupCaseFixture(caseRoot, {
-      alternateSignInButton: "input.alt-signin",
-      submitButton: "#button1",
-    });
-    try {
-      const secretPassword = "two-step-secret-password";
-      const { exitCode, stderrText } = await runIntegrationCase(
-        fixture,
-        secretPassword,
-        true,
-      );
-      assertExpectedExit(exitCode, 0, stderrText);
-      expect(JSON.parse(stderrText.trim())).toEqual({
-        outcome: "minted",
-        code: null,
-        repair: null,
-      });
-      expect(stderrText).not.toContain(secretPassword);
-      expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
-      const expectedEncoded = Buffer.from(
-        "cpsid_portal=golden_session_42",
-        "utf8",
-      ).toString("base64");
-      expect(readFileSync(fixture.capturedKeychainPath, "utf8")).toBe(
-        `add-generic-password -U -s "compass.session" -a "${requireFixture().portalOriginText}" -w "b64:${expectedEncoded}"\n`,
-      );
-    } finally {
-      rmSync(fixture.ephemeralRoot, { recursive: true, force: true });
-    }
+    const { exitCode, stderrText, keychainLine } = await runScenarioCase(
+      "case-two-step-saml",
+      "two-step-saml",
+      "two-step-secret-password",
+      {
+        selectorOverrides: {
+          alternateSignInButton: "input.alt-signin",
+          submitButton: "#button1",
+        },
+      },
+    );
+    assertMintedGoldenSession(exitCode, stderrText, keychainLine);
   }, 30_000);
 
-  test("refuses cross-origin formaction on alternateSignInButton with unexpected-origin and zero cross-origin hits", async () => {
-    const env = requireFixture();
-    activeScenario = "two-step-cross-origin";
-    env.resetCrossOriginHits();
-    const caseRoot = join(env.suiteRoot, "case-two-step-cross-origin");
-    mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
-    const fixture = setupCaseFixture(caseRoot, {
-      alternateSignInButton: "input.alt-signin",
-    });
-    try {
-      const secretPassword = "cross-origin-alt-password";
-      const { exitCode, stderrText } = await runIntegrationCase(
-        fixture,
-        secretPassword,
-        true,
+  test.each([
+    [
+      "two-step-cross-origin",
+      { alternateSignInButton: "input.alt-signin" },
+      "Alternate sign-in button targets unexpected origin",
+    ],
+    [
+      "decoy-hidden-form",
+      {
+        usernameInput: ".username",
+        passwordInput: ".password",
+        submitButton: ".submit",
+      },
+      "Login form action targets unexpected origin",
+    ],
+    [
+      "form-attribute-redirect",
+      {},
+      "Login form action targets unexpected origin",
+    ],
+    [
+      "base-href-relative-action",
+      {},
+      "Login form action targets unexpected origin",
+    ],
+    [
+      "decoy-hidden-alternate",
+      { alternateSignInButton: "input.alt-signin" },
+      "Alternate sign-in button targets unexpected origin",
+    ],
+    [
+      "empty-formaction-base-href",
+      {},
+      "Login submit button targets unexpected origin",
+    ],
+  ] as const)(
+    "refuses %s before filling or clicking with unexpected-origin and zero cross-origin hits",
+    async (scenario, selectorOverrides, expectedRepairFragment) => {
+      const { exitCode, stderrText } = await runScenarioCase(
+        `case-${scenario}`,
+        scenario,
+        `bypass-secret-${scenario}`,
+        { selectorOverrides },
       );
       assertExpectedExit(exitCode, 4, stderrText);
       const parsed: unknown = JSON.parse(stderrText.trim());
@@ -456,11 +483,11 @@ describe("Chromium loopback HTTPS integration", () => {
         outcome: "unexpected-origin",
         code: "DOMAIN_COMPASS_LOGIN_HANDOFF",
       });
-      expect(env.getCrossOriginHits()).toBe(0);
-      expect(stderrText).not.toContain(secretPassword);
-      expect(readdirSync(fixture.ephemeralRoot)).toEqual([]);
-    } finally {
-      rmSync(fixture.ephemeralRoot, { recursive: true, force: true });
-    }
-  }, 30_000);
+      const repair = String(readRuleEntry(parsed, "repair"));
+      expect(repair).toContain(expectedRepairFragment);
+      expect(repair).not.toContain("Blocked cross-origin POST");
+      expect(requireFixture().getCrossOriginHits()).toBe(0);
+    },
+    30_000,
+  );
 });

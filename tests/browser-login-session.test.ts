@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runPlaywrightLogin } from "../src/browser-login.ts";
+import type { BrowserSessionLocator } from "../src/browser-session.ts";
 import type { LoginCredentials } from "../src/credentials.ts";
 import {
   LoginPath,
@@ -55,18 +56,29 @@ type FakePageOptions = {
   >;
 };
 
-type FakeLocator = {
-  first(): FakeLocator;
-  nth(index: number): FakeLocator;
-  count(): Promise<number>;
-  isVisible(): Promise<boolean>;
-  getAttribute(name: string): Promise<string | null>;
-  fill(value: string, options?: { readonly timeout?: number }): Promise<void>;
-  click(options?: { readonly timeout?: number }): Promise<void>;
-};
+type FakeEvaluatedElement = Parameters<
+  Parameters<BrowserSessionLocator["evaluate"]>[0]
+>[0];
+
+function createFakeElement(
+  action: string,
+  baseURI: string,
+): FakeEvaluatedElement {
+  const form = {
+    getAttribute: (name: string) => (name === "action" ? action : null),
+  };
+  return {
+    ownerDocument: { baseURI },
+    form,
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    closest: (selector: string) => (selector === "form" ? form : null),
+  };
+}
 
 function createFakePage(options: FakePageOptions = {}) {
   let submitted = false;
+  const pageUrl = "https://school.compass.education/login";
   const defaultMatches = (selector: string): readonly boolean[] => {
     const custom = options.selectorVisibility?.[selector];
     if (custom !== undefined) return custom(submitted);
@@ -82,19 +94,18 @@ function createFakePage(options: FakePageOptions = {}) {
     const checker = visibleMap[selector];
     return checker?.() ? [true] : [];
   };
-  const makeLocator = (selector: string, index = 0): FakeLocator => {
-    const locator: FakeLocator = {
-      first: () => makeLocator(selector, 0),
+  const makeLocator = (selector: string, index = 0): BrowserSessionLocator => {
+    const locator: BrowserSessionLocator = {
       nth: (nthIndex: number) => makeLocator(selector, nthIndex),
-      count: () => {
-        if (selector.startsWith("form:has(")) return Promise.resolve(1);
-        return Promise.resolve(defaultMatches(selector).length);
-      },
+      count: () => Promise.resolve(defaultMatches(selector).length),
       isVisible: () => {
         const items = defaultMatches(selector);
         return Promise.resolve(items[index] ?? false);
       },
-      getAttribute: () => Promise.resolve("/login"),
+      evaluate: <Result>(
+        pageFunction: (element: FakeEvaluatedElement) => Result,
+      ): Promise<Result> =>
+        Promise.resolve(pageFunction(createFakeElement("/login", pageUrl))),
       fill: () => {
         options.onFill?.();
         return Promise.resolve();
@@ -109,7 +120,7 @@ function createFakePage(options: FakePageOptions = {}) {
   };
 
   return {
-    url: () => "https://school.compass.education/login",
+    url: () => pageUrl,
     goto: () => Promise.resolve(null),
     locator: (selector: string) => makeLocator(selector),
     waitForLoadState: () => {
