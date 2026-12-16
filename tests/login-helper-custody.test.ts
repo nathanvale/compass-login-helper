@@ -15,6 +15,7 @@ import type { ReadAcl } from "../src/root-config.ts";
 import {
   checkExecutableCustody,
   readRootLoginConfig,
+  readRootLoginConfigPath,
 } from "../src/root-config.ts";
 import {
   IsoTimestamp,
@@ -37,16 +38,24 @@ const defaultSelectors = {
   errorMarker: "#login-error",
 };
 
-const readOnlyAcl: ReadAcl = () =>
-  Promise.resolve({
-    ok: true,
-    value: [
-      { principal: "user:owner", action: "allow", permissions: ["read"] },
-    ],
-  });
+function aclWith(principal: string, permissions: readonly string[]): ReadAcl {
+  return () =>
+    Promise.resolve({
+      ok: true,
+      value: [{ principal, action: "allow", permissions }],
+    });
+}
+
+const readOnlyAcl = aclWith("user:owner", ["read"]);
 
 function currentUid(): number {
   return process.getuid ? process.getuid() : 0;
+}
+
+function writeScript(filePath: string, body: string): string {
+  writeFileSync(filePath, body);
+  chmodSync(filePath, 0o700);
+  return filePath;
 }
 
 function writeValidConfig(root: string): {
@@ -133,6 +142,42 @@ function readConfigAt(
 }
 
 describe("Root login config and executable custody guards", () => {
+  test("resolves default or COMPASS_LOGIN_CONFIG_DIR path and fails closed on invalid overrides", () => {
+    const etcRoot = join("/", "usr", "local", "etc");
+    const defaultPath = join(etcRoot, "compass", "login.json");
+    const exampleDir = join(etcRoot, "example.com", "compass");
+    expect(readRootLoginConfigPath({})).toEqual({
+      ok: true,
+      value: defaultPath,
+    });
+    expect(
+      readRootLoginConfigPath({ COMPASS_LOGIN_CONFIG_DIR: undefined }),
+    ).toEqual({ ok: true, value: defaultPath });
+    expect(
+      readRootLoginConfigPath({ COMPASS_LOGIN_CONFIG_DIR: exampleDir }),
+    ).toEqual({ ok: true, value: join(exampleDir, "login.json") });
+
+    const invalidValues = [
+      "",
+      "   ",
+      "./relative",
+      `${etcRoot}/a/../b`,
+      `${etcRoot}/compass\n`,
+      "/",
+      `${etcRoot}/compass/`,
+      `${etcRoot}/\uD800`,
+    ];
+    for (const rawDir of invalidValues) {
+      expect(
+        readRootLoginConfigPath({ COMPASS_LOGIN_CONFIG_DIR: rawDir }),
+      ).toEqual({
+        ok: false,
+        reason:
+          "COMPASS_LOGIN_CONFIG_DIR must be a canonical absolute directory path.",
+      });
+    }
+  });
+
   test("accepts valid 0400 config with single read-only ACL and rejects distinct custody violations", async () => {
     const root = testFolder("custody-");
     try {
@@ -160,17 +205,7 @@ describe("Root login config and executable custody guards", () => {
       });
 
       const writableAclResult = await readConfigAt(configPath, root, {
-        readAcl: () =>
-          Promise.resolve({
-            ok: true,
-            value: [
-              {
-                principal: "user:owner",
-                action: "allow",
-                permissions: ["read", "write"],
-              },
-            ],
-          }),
+        readAcl: aclWith("user:owner", ["read", "write"]),
       });
       expect(writableAclResult).toEqual({
         ok: false,
@@ -189,17 +224,7 @@ describe("Root login config and executable custody guards", () => {
 
       const everyoneAclResult = await readConfigAt(configPath, root, {
         expectedAclPrincipal: "user:owner",
-        readAcl: () =>
-          Promise.resolve({
-            ok: true,
-            value: [
-              {
-                principal: "group:everyone",
-                action: "allow",
-                permissions: ["read"],
-              },
-            ],
-          }),
+        readAcl: aclWith("group:everyone", ["read"]),
       });
       expect(everyoneAclResult).toEqual({
         ok: false,
@@ -218,12 +243,10 @@ describe("Root login config and executable custody guards", () => {
       const { configPath } = writeValidConfig(root);
       const signal = new AbortController().signal;
 
-      const inheritedLs = join(root, "ls-inherited.sh");
-      writeFileSync(
-        inheritedLs,
+      const inheritedLs = writeScript(
+        join(root, "ls-inherited.sh"),
         "#!/bin/sh\nprintf -- '-r--------+ 1 root wheel 123 Dec 15 10:00 %s\\n 0: user:alice inherited allow write\\n' \"$2\"\n",
       );
-      chmodSync(inheritedLs, 0o700);
       const inheritedResult = await readRootLoginConfig({
         configPath,
         expectedUid: uid,
@@ -237,12 +260,10 @@ describe("Root login config and executable custody guards", () => {
           "Unrecognized or inherited APFS ACL entry on Root login config.",
       });
 
-      const malformedLs = join(root, "ls-malformed.sh");
-      writeFileSync(
-        malformedLs,
+      const malformedLs = writeScript(
+        join(root, "ls-malformed.sh"),
         "#!/bin/sh\nprintf -- '-r--------+ 1 root wheel 123 Dec 15 10:00 %s\\n unexpected garbage acl line\\n' \"$2\"\n",
       );
-      chmodSync(malformedLs, 0o700);
       const malformedResult = await readRootLoginConfig({
         configPath,
         expectedUid: uid,
@@ -275,14 +296,9 @@ describe("Root login config and executable custody guards", () => {
     try {
       const uid = currentUid();
       const { configPath, chromiumPath } = writeValidConfig(root);
-      const signal = new AbortController().signal;
 
-      const wrongUid = await readRootLoginConfig({
-        configPath,
+      const wrongUid = await readConfigAt(configPath, root, {
         expectedUid: uid + 1,
-        rootChainBoundary: root,
-        readAcl: readOnlyAcl,
-        signal,
       });
       expect(wrongUid.ok).toBe(false);
       if (!wrongUid.ok) {
@@ -291,18 +307,14 @@ describe("Root login config and executable custody guards", () => {
         );
       }
 
-      const wrongFileUid = await readRootLoginConfig({
-        configPath,
+      const wrongFileUid = await readConfigAt(configPath, root, {
         expectedUid: uid + 1,
-        rootChainBoundary: root,
-        readAcl: readOnlyAcl,
         statAncestor: () =>
           Promise.resolve({
             isDirectory: () => true,
             uid: uid + 1,
             mode: 0o700,
           }),
-        signal,
       });
       expect(wrongFileUid).toEqual({
         ok: false,
@@ -315,13 +327,7 @@ describe("Root login config and executable custody guards", () => {
       const nestedConfig = join(writableDir, "login.json");
       writeFileSync(nestedConfig, readFileSync(configPath));
       chmodSync(nestedConfig, 0o400);
-      const writableAncestor = await readRootLoginConfig({
-        configPath: nestedConfig,
-        expectedUid: uid,
-        rootChainBoundary: root,
-        readAcl: readOnlyAcl,
-        signal,
-      });
+      const writableAncestor = await readConfigAt(nestedConfig, root);
       expect(writableAncestor.ok).toBe(false);
       if (!writableAncestor.ok) {
         expect(writableAncestor.reason).toContain(
@@ -394,12 +400,10 @@ describe("Keychain golden vector and bounded security -i adapter", () => {
       const expectedLine = `add-generic-password -U -s "compass.session" -a "https://school.compass.education" -w "${expectedB64}"\n`;
 
       const capturedPath = join(root, "captured-stdin.txt");
-      const fakeSecurity = join(root, "fake-security.sh");
-      writeFileSync(
-        fakeSecurity,
+      const fakeSecurity = writeScript(
+        join(root, "fake-security.sh"),
         `#!/bin/sh\ncat > ${JSON.stringify(capturedPath)}\nexit 0\n`,
       );
-      chmodSync(fakeSecurity, 0o700);
 
       const writer = securityKeychainAdapter({
         executablePath: fakeSecurity,
@@ -425,12 +429,10 @@ describe("Keychain golden vector and bounded security -i adapter", () => {
         'add-generic-password -U -s "compass.session" -a "https://school.compass.education" -w "b64:Y3BzaWQ9Pz5+Pz4/YQ=="\n',
       );
 
-      const noisySecurity = join(root, "noisy-security.sh");
-      writeFileSync(
-        noisySecurity,
+      const noisySecurity = writeScript(
+        join(root, "noisy-security.sh"),
         "#!/bin/sh\ncat >/dev/null\nyes '0123456789abcdef' | head -n 400\nexit 0\n",
       );
-      chmodSync(noisySecurity, 0o700);
       const noisyWriter = securityKeychainAdapter({
         executablePath: noisySecurity,
         outputLimitBytes: 4_096,
@@ -457,12 +459,10 @@ describe("Keychain golden vector and bounded security -i adapter", () => {
         return;
 
       const markerPath = join(root, "security-invoked.marker");
-      const guardSecurity = join(root, "guard-security.sh");
-      writeFileSync(
-        guardSecurity,
+      const guardSecurity = writeScript(
+        join(root, "guard-security.sh"),
         `#!/bin/sh\necho invoked > ${JSON.stringify(markerPath)}\ncat >/dev/null\nexit 0\n`,
       );
-      chmodSync(guardSecurity, 0o700);
       const guardWriter = securityKeychainAdapter({
         executablePath: guardSecurity,
       });

@@ -6,7 +6,7 @@ import type { LoginOutcome } from "./login-outcome.ts";
 import { browserOutcomeCause, redactedLoginOutcome } from "./login-outcome.ts";
 import type { ReadAcl, RootLoginConfig } from "./root-config.ts";
 import { checkExecutableCustody, readRootLoginConfig } from "./root-config.ts";
-import type { IsoTimestamp } from "./rules.ts";
+import type { IsoTimestamp, RuleCheck } from "./rules.ts";
 import { redactedSecretText } from "./rules.ts";
 import type { CircuitOpenCause } from "./state-guard.ts";
 import {
@@ -23,7 +23,7 @@ export type HelperSignalSeam = {
 };
 
 export type HelperHost = {
-  readonly configPath: string;
+  readonly configPath: string | RuleCheck<string>;
   readonly expectedUid: number;
   readonly expectedAclPrincipal?: string;
   readonly rootChainBoundary?: string;
@@ -231,8 +231,16 @@ async function dispatchLoginHelper(
 ): Promise<LoginOutcome> {
   const parsedMode = parseCliArgs(args);
   if (!parsedMode.ok) return { kind: "usage", detail: parsedMode.detail };
+  let configPath: string;
+  if (typeof host.configPath === "string") {
+    configPath = host.configPath;
+  } else if (host.configPath.ok) {
+    configPath = host.configPath.value;
+  } else {
+    return { kind: "config-refused", detail: host.configPath.reason };
+  }
   const configResult = await readRootLoginConfig({
-    configPath: host.configPath,
+    configPath,
     expectedUid: host.expectedUid,
     ...(host.expectedAclPrincipal === undefined
       ? {}
