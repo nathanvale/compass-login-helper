@@ -18,7 +18,10 @@ export type BrowserSessionLocator = {
   isVisible(): Promise<boolean>;
   evaluate<Result>(
     pageFunction: (element: {
-      readonly ownerDocument: { readonly baseURI: string } | null;
+      readonly ownerDocument: {
+        readonly baseURI: string;
+        readonly URL: string;
+      } | null;
       readonly form?: {
         getAttribute(name: string): string | null;
       } | null;

@@ -136,7 +136,12 @@ function parseOptionalSelector(
 ): RuleCheck<string | undefined> {
   const value = readRuleEntry(raw, key);
   if (value === undefined) return ruleValue(undefined);
-  return parseNonEmptyString(value, `selectors.${key}`);
+  const parsed = parseNonEmptyString(value, `selectors.${key}`);
+  return parsed.ok
+    ? parsed
+    : ruleRefusal(
+        `${parsed.reason} Repair: provide a valid CSS selector string or omit selectors.${key} to disable the alternate sign-in chooser.`,
+      );
 }
 
 function parseSelectors(raw: unknown): RuleCheck<LoginSelectors> {

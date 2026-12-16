@@ -25,22 +25,114 @@ type LoginLocatorLookup =
   | { readonly ok: true; readonly locators: BrowserLoginLocators }
   | { readonly ok: false; readonly refusal: PreSubmitRefusal };
 
+type VisibleLocatorLookup =
+  | { readonly ok: true; readonly locator: BrowserSessionLocator | null }
+  | { readonly ok: false; readonly refusal: PreSubmitRefusal };
+
+type SelectorVisibilityLookup =
+  | { readonly ok: true; readonly visible: boolean }
+  | { readonly ok: false; readonly refusal: PreSubmitRefusal };
+
+type FormLocatorLookup =
+  | { readonly ok: true; readonly locators: BrowserLoginLocators | null }
+  | { readonly ok: false; readonly refusal: PreSubmitRefusal };
+
+type LocatorCountLookup =
+  | {
+      readonly ok: true;
+      readonly matches: BrowserSessionLocator | null;
+      readonly count: number;
+    }
+  | { readonly ok: false; readonly refusal: PreSubmitRefusal };
+
 type EvaluatedTarget = {
   readonly formAction: string | null;
   readonly enclosingAction: string;
   readonly baseUri: string;
+  readonly documentUri: string;
 };
+
+const transientLocatorErrorMarkers = [
+  "Execution context was destroyed",
+  "Cannot find context",
+  "Most likely because of a navigation",
+  "Frame was detached",
+  "Target closed",
+  "Element is not attached to the DOM",
+];
+
+function isTransientLocatorError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return transientLocatorErrorMarkers.some((marker) =>
+    message.includes(marker),
+  );
+}
+
+function lookupRefusal(
+  kind: PreSubmitRefusal["kind"],
+  detail: string,
+): { readonly ok: false; readonly refusal: PreSubmitRefusal } {
+  return { ok: false, refusal: { kind, detail } };
+}
+
+function selectorReadRefusal(selector: string): PreSubmitRefusal {
+  return {
+    kind: "selector-drift",
+    detail: `Selector ${JSON.stringify(selector)} could not be evaluated. Repair: fix the CSS selector syntax in Root login config.`,
+  };
+}
 
 function resolveTargetOrigin(
   rawTarget: string,
   baseUri: string,
+  documentUri: string,
 ): string | null {
   const trimmed = rawTarget.trim();
+  if (trimmed.length === 0) {
+    return readBrowserOrigin(documentUri.length > 0 ? documentUri : baseUri);
+  }
   try {
-    const resolved = new URL(trimmed.length === 0 ? baseUri : trimmed, baseUri);
+    const resolved = new URL(trimmed, baseUri);
     return readBrowserOrigin(resolved.href);
   } catch {
     return null;
+  }
+}
+
+async function readSelectorMatches(
+  page: BrowserSessionHost,
+  selector: string,
+  signal: AbortSignal,
+): Promise<LocatorCountLookup> {
+  if (signal.aborted) {
+    throw new Error("Login aborted while inspecting page selectors.");
+  }
+  try {
+    const matches = page.locator(selector);
+    return { ok: true, matches, count: await matches.count() };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (isTransientLocatorError(error)) {
+      return { ok: true, matches: null, count: 0 };
+    }
+    return { ok: false, refusal: selectorReadRefusal(selector) };
+  }
+}
+
+async function checkCandidateVisible(
+  candidate: BrowserSessionLocator,
+  selector: string,
+  signal: AbortSignal,
+): Promise<SelectorVisibilityLookup> {
+  if (signal.aborted) {
+    throw new Error("Login aborted while inspecting page selectors.");
+  }
+  try {
+    return { ok: true, visible: await candidate.isVisible() };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (isTransientLocatorError(error)) return { ok: true, visible: false };
+    return { ok: false, refusal: selectorReadRefusal(selector) };
   }
 }
 
@@ -48,38 +140,27 @@ async function readVisibleBrowserLocator(
   page: BrowserSessionHost,
   selector: string,
   signal: AbortSignal,
-): Promise<BrowserSessionLocator | null> {
-  if (signal.aborted) {
-    throw new Error("Login aborted while inspecting page selectors.");
+): Promise<VisibleLocatorLookup> {
+  const matched = await readSelectorMatches(page, selector, signal);
+  if (!matched.ok) return matched;
+  if (matched.matches === null) return { ok: true, locator: null };
+  for (let index = 0; index < matched.count; index += 1) {
+    const candidate = matched.matches.nth(index);
+    const visibility = await checkCandidateVisible(candidate, selector, signal);
+    if (!visibility.ok) return visibility;
+    if (visibility.visible) return { ok: true, locator: candidate };
   }
-  const matches = page.locator(selector);
-  let count: number;
-  try {
-    count = await matches.count();
-  } catch (error) {
-    if (signal.aborted) throw error;
-    return null;
-  }
-  for (let index = 0; index < count; index += 1) {
-    if (signal.aborted) {
-      throw new Error("Login aborted while inspecting page selectors.");
-    }
-    const candidate = matches.nth(index);
-    try {
-      if (await candidate.isVisible()) return candidate;
-    } catch (error) {
-      if (signal.aborted) throw error;
-    }
-  }
-  return null;
+  return { ok: true, locator: null };
 }
 
 export async function checkVisibleSelector(
   page: BrowserSessionHost,
   selector: string,
   signal: AbortSignal,
-): Promise<boolean> {
-  return (await readVisibleBrowserLocator(page, selector, signal)) !== null;
+): Promise<SelectorVisibilityLookup> {
+  const lookup = await readVisibleBrowserLocator(page, selector, signal);
+  if (!lookup.ok) return lookup;
+  return { ok: true, visible: lookup.locator !== null };
 }
 
 async function readElementTarget(
@@ -92,6 +173,7 @@ async function readElementTarget(
   }
   return await locator.evaluate((element): EvaluatedTarget => {
     const baseUri = element.ownerDocument?.baseURI ?? "";
+    const documentUri = element.ownerDocument?.URL ?? "";
     const formAction = element.hasAttribute("formaction")
       ? (element.getAttribute("formaction") ?? "")
       : null;
@@ -99,35 +181,27 @@ async function readElementTarget(
       element.form !== undefined ? element.form : element.closest("form");
     const enclosingAction =
       form === null ? "" : (form.getAttribute("action") ?? "");
-    return { formAction, enclosingAction, baseUri };
+    return { formAction, enclosingAction, baseUri, documentUri };
   });
 }
 
-async function readFormActionOrigin(
+async function readTargetOrigin(
   locator: BrowserSessionLocator,
   signal: AbortSignal,
+  mode: "form-action" | "submit-target",
 ): Promise<string | null> {
   const target = await readElementTarget(
     locator,
     signal,
-    "Login aborted while inspecting form action.",
+    mode === "form-action"
+      ? "Login aborted while inspecting form action."
+      : "Login aborted while inspecting submit target.",
   );
-  return resolveTargetOrigin(target.enclosingAction, target.baseUri);
-}
-
-async function readSubmitTargetOrigin(
-  locator: BrowserSessionLocator,
-  signal: AbortSignal,
-): Promise<string | null> {
-  const target = await readElementTarget(
-    locator,
-    signal,
-    "Login aborted while inspecting submit target.",
-  );
-  return resolveTargetOrigin(
-    target.formAction ?? target.enclosingAction,
-    target.baseUri,
-  );
+  const rawTarget =
+    mode === "form-action"
+      ? target.enclosingAction
+      : (target.formAction ?? target.enclosingAction);
+  return resolveTargetOrigin(rawTarget, target.baseUri, target.documentUri);
 }
 
 type OriginCheckPhase = "initial" | "follow-up";
@@ -136,14 +210,6 @@ type BrowserOriginGuardCheck = {
   readonly page: BrowserSessionHost;
   readonly portalOrigin: PortalOrigin;
   readonly guard: BrowserOriginGuard;
-  readonly phase: OriginCheckPhase;
-};
-
-type PreLoginWallCheck = {
-  readonly page: BrowserSessionHost;
-  readonly credentials: LoginCredentials;
-  readonly guard: BrowserOriginGuard;
-  readonly signal: AbortSignal;
   readonly phase: OriginCheckPhase;
 };
 
@@ -156,6 +222,11 @@ type BrowserLoginLocatorRequest = {
   readonly now: () => number;
   readonly signal: AbortSignal;
 };
+
+type PreLoginWallCheck = Pick<
+  BrowserLoginLocatorRequest,
+  "page" | "credentials" | "guard" | "signal"
+> & { readonly phase: OriginCheckPhase };
 
 export function checkBrowserOriginGuard(
   check: BrowserOriginGuardCheck,
@@ -195,25 +266,28 @@ async function checkPreLoginWalls(
     phase: check.phase,
   });
   if (originFailure !== null) return originFailure;
-  if (
-    await checkVisibleSelector(
-      check.page,
+  const wallMarkers: readonly (readonly [string, PreSubmitRefusal])[] = [
+    [
       check.credentials.selectors.mfaMarker,
-      check.signal,
-    )
-  )
-    return { kind: "mfa-wall", detail: "Portal displayed MFA before sign-in." };
-  if (
-    await checkVisibleSelector(
-      check.page,
+      { kind: "mfa-wall", detail: "Portal displayed MFA before sign-in." },
+    ],
+    [
       check.credentials.selectors.captchaMarker,
+      {
+        kind: "captcha-wall",
+        detail: "Portal displayed CAPTCHA before sign-in.",
+      },
+    ],
+  ];
+  for (const [selector, refusal] of wallMarkers) {
+    const lookup = await checkVisibleSelector(
+      check.page,
+      selector,
       check.signal,
-    )
-  )
-    return {
-      kind: "captcha-wall",
-      detail: "Portal displayed CAPTCHA before sign-in.",
-    };
+    );
+    if (!lookup.ok) return lookup.refusal;
+    if (lookup.visible) return refusal;
+  }
   return null;
 }
 
@@ -221,35 +295,42 @@ async function findLoginFormLocators(
   page: BrowserSessionHost,
   selectors: LoginCredentials["selectors"],
   signal: AbortSignal,
-): Promise<BrowserLoginLocators | null> {
+): Promise<FormLocatorLookup> {
   const username = await readVisibleBrowserLocator(
     page,
     selectors.usernameInput,
     signal,
   );
-  if (username === null) return null;
+  if (!username.ok) return username;
+  if (username.locator === null) return { ok: true, locators: null };
   const password = await readVisibleBrowserLocator(
     page,
     selectors.passwordInput,
     signal,
   );
-  if (password === null) return null;
+  if (!password.ok) return password;
+  if (password.locator === null) return { ok: true, locators: null };
   const submit = await readVisibleBrowserLocator(
     page,
     selectors.submitButton,
     signal,
   );
-  if (submit === null) return null;
-  return { username, password, submit };
+  if (!submit.ok) return submit;
+  if (submit.locator === null) return { ok: true, locators: null };
+  return {
+    ok: true,
+    locators: {
+      username: username.locator,
+      password: password.locator,
+      submit: submit.locator,
+    },
+  };
 }
 
-const transitionAborted: LoginLocatorLookup = {
-  ok: false,
-  refusal: {
-    kind: "timeout",
-    detail: "Login aborted while waiting for alternate sign-in form.",
-  },
-};
+const transitionAborted = lookupRefusal(
+  "timeout",
+  "Login aborted while waiting for alternate sign-in form.",
+);
 
 async function pollAlternateSignInStep(
   request: BrowserLoginLocatorRequest,
@@ -263,12 +344,15 @@ async function pollAlternateSignInStep(
     phase: "follow-up",
   });
   if (wall !== null) return { ok: false, refusal: wall };
-  const locators = await findLoginFormLocators(
+  const formLookup = await findLoginFormLocators(
     request.page,
     request.credentials.selectors,
     request.signal,
   );
-  return locators === null ? null : { ok: true, locators };
+  if (!formLookup.ok) return formLookup;
+  return formLookup.locators === null
+    ? null
+    : { ok: true, locators: formLookup.locators };
 }
 
 async function pauseTransitionStep(
@@ -304,14 +388,10 @@ async function waitForAlternateSignInForm(
   }
   const finalStep = await pollAlternateSignInStep(request);
   if (finalStep !== null) return finalStep;
-  return {
-    ok: false,
-    refusal: {
-      kind: "selector-drift",
-      detail:
-        "Login form selectors were not found after clicking alternate sign-in.",
-    },
-  };
+  return lookupRefusal(
+    "selector-drift",
+    "Login form selectors were not found after clicking alternate sign-in.",
+  );
 }
 
 async function openAlternateSignInForm(
@@ -319,62 +399,47 @@ async function openAlternateSignInForm(
 ): Promise<LoginLocatorLookup> {
   const alternateSelector = request.credentials.selectors.alternateSignInButton;
   if (alternateSelector === undefined) {
-    return {
-      ok: false,
-      refusal: {
-        kind: "selector-drift",
-        detail: "Login form selectors were not found on the Portal login page.",
-      },
-    };
+    return lookupRefusal(
+      "selector-drift",
+      "Login form selectors were not found on the Portal login page.",
+    );
   }
-  const alternateButton = await readVisibleBrowserLocator(
+  const alternateLookup = await readVisibleBrowserLocator(
     request.page,
     alternateSelector,
     request.signal,
   );
+  if (!alternateLookup.ok) return alternateLookup;
+  const alternateButton = alternateLookup.locator;
   if (alternateButton === null) {
-    return {
-      ok: false,
-      refusal: {
-        kind: "selector-drift",
-        detail: "Login form selectors were not found on the Portal login page.",
-      },
-    };
+    return lookupRefusal(
+      "selector-drift",
+      "Login form selectors were not found on the Portal login page.",
+    );
   }
-  const targetOrigin = await readSubmitTargetOrigin(
+  const targetOrigin = await readTargetOrigin(
     alternateButton,
     request.signal,
+    "submit-target",
   );
   if (targetOrigin !== request.credentials.portalOrigin.value) {
-    return {
-      ok: false,
-      refusal: {
-        kind: "unexpected-origin",
-        detail: `Alternate sign-in button targets unexpected origin ${targetOrigin ?? "unknown"}.`,
-      },
-    };
+    return lookupRefusal(
+      "unexpected-origin",
+      `Alternate sign-in button targets unexpected origin ${targetOrigin ?? "unknown"}.`,
+    );
   }
   if (request.signal.aborted) {
-    return {
-      ok: false,
-      refusal: {
-        kind: "timeout",
-        detail: "Login aborted before alternate sign-in.",
-      },
-    };
+    return lookupRefusal("timeout", "Login aborted before alternate sign-in.");
   }
   const remainingForClick = Math.min(
     request.timeout.value,
     request.deadline - request.now(),
   );
   if (remainingForClick <= 0) {
-    return {
-      ok: false,
-      refusal: {
-        kind: "timeout",
-        detail: "Portal login timed out before alternate sign-in.",
-      },
-    };
+    return lookupRefusal(
+      "timeout",
+      "Portal login timed out before alternate sign-in.",
+    );
   }
   await alternateButton.click({ timeout: remainingForClick });
   return await waitForAlternateSignInForm(request);
@@ -392,11 +457,13 @@ export async function readBrowserLoginLocators(
   });
   if (preLoginWall !== null) return { ok: false, refusal: preLoginWall };
 
-  let locators = await findLoginFormLocators(
+  const initialForm = await findLoginFormLocators(
     request.page,
     request.credentials.selectors,
     request.signal,
   );
+  if (!initialForm.ok) return initialForm;
+  let locators = initialForm.locators;
   if (locators === null) {
     const alternate = await openAlternateSignInForm(request);
     if (!alternate.ok) return alternate;
@@ -404,31 +471,27 @@ export async function readBrowserLoginLocators(
   }
 
   const allowedOrigin = request.credentials.portalOrigin.value;
-  const actionOrigin = await readFormActionOrigin(
+  const actionOrigin = await readTargetOrigin(
     locators.password,
     request.signal,
+    "form-action",
   );
   if (actionOrigin !== allowedOrigin) {
-    return {
-      ok: false,
-      refusal: {
-        kind: "unexpected-origin",
-        detail: `Login form action targets unexpected origin ${actionOrigin ?? "unknown"}.`,
-      },
-    };
+    return lookupRefusal(
+      "unexpected-origin",
+      `Login form action targets unexpected origin ${actionOrigin ?? "unknown"}.`,
+    );
   }
-  const submitOrigin = await readSubmitTargetOrigin(
+  const submitOrigin = await readTargetOrigin(
     locators.submit,
     request.signal,
+    "submit-target",
   );
   if (submitOrigin !== allowedOrigin) {
-    return {
-      ok: false,
-      refusal: {
-        kind: "unexpected-origin",
-        detail: `Login submit button targets unexpected origin ${submitOrigin ?? "unknown"}.`,
-      },
-    };
+    return lookupRefusal(
+      "unexpected-origin",
+      `Login submit button targets unexpected origin ${submitOrigin ?? "unknown"}.`,
+    );
   }
   return { ok: true, locators };
 }

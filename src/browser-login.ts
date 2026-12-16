@@ -112,53 +112,49 @@ async function inspectPostLoginPage(
     phase: "follow-up",
   });
   if (originFailure !== null) return originFailure;
-  if (
-    await checkVisibleSelector(
-      check.page,
+  const refusalMarkers: readonly (readonly [string, BrowserLoginOutcome])[] = [
+    [
       check.credentials.selectors.mfaMarker,
-      check.signal,
-    )
-  )
-    return { kind: "mfa-wall", detail: "Portal requested MFA verification." };
-  if (
-    await checkVisibleSelector(
-      check.page,
+      { kind: "mfa-wall", detail: "Portal requested MFA verification." },
+    ],
+    [
       check.credentials.selectors.captchaMarker,
-      check.signal,
-    )
-  )
-    return {
-      kind: "captcha-wall",
-      detail: "Portal requested CAPTCHA verification.",
-    };
-  if (
-    await checkVisibleSelector(
-      check.page,
+      {
+        kind: "captcha-wall",
+        detail: "Portal requested CAPTCHA verification.",
+      },
+    ],
+    [
       check.credentials.selectors.errorMarker,
+      {
+        kind: "credentials-rejected",
+        detail: "Portal rejected the supplied credentials.",
+      },
+    ],
+    [
+      check.credentials.selectors.passwordInput,
+      {
+        kind: "credentials-rejected",
+        detail: "Password input remained visible after login submission.",
+      },
+    ],
+  ];
+  for (const [selector, refusal] of refusalMarkers) {
+    const lookup = await checkVisibleSelector(
+      check.page,
+      selector,
       check.signal,
-    )
-  )
-    return {
-      kind: "credentials-rejected",
-      detail: "Portal rejected the supplied credentials.",
-    };
-  const passwordStillPresent = await checkVisibleSelector(
-    check.page,
-    check.credentials.selectors.passwordInput,
-    check.signal,
-  );
-  if (passwordStillPresent) {
-    return {
-      kind: "credentials-rejected",
-      detail: "Password input remained visible after login submission.",
-    };
+    );
+    if (!lookup.ok) return lookup.refusal;
+    if (lookup.visible) return refusal;
   }
   const postLoginVisible = await checkVisibleSelector(
     check.page,
     check.credentials.selectors.postLoginMarker,
     check.signal,
   );
-  if (!postLoginVisible) {
+  if (!postLoginVisible.ok) return postLoginVisible.refusal;
+  if (!postLoginVisible.visible) {
     return {
       kind: "selector-drift",
       detail: "Expected post-login marker was absent after sign-in.",

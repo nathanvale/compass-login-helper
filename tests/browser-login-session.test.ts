@@ -68,7 +68,7 @@ function createFakeElement(
     getAttribute: (name: string) => (name === "action" ? action : null),
   };
   return {
-    ownerDocument: { baseURI },
+    ownerDocument: { baseURI, URL: baseURI },
     form,
     hasAttribute: () => false,
     getAttribute: () => null,

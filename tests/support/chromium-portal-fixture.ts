@@ -17,7 +17,8 @@ export type BypassScenario =
   | "form-attribute-redirect"
   | "base-href-relative-action"
   | "decoy-hidden-alternate"
-  | "empty-formaction-base-href";
+  | "empty-formaction-base-href"
+  | "relative-formaction-base-href";
 
 export function renderLoginForm(
   action: string,
@@ -44,10 +45,10 @@ export function renderSsoChooser(alternateFormAction: string): string {
 }
 
 export function renderBypassScenario(
-  scenario: BypassScenario,
+  scenario: string,
   portalOrigin: string,
   crossOrigin: string,
-): string {
+): string | null {
   switch (scenario) {
     case "decoy-hidden-form":
       return `<!doctype html><html><body>
@@ -98,10 +99,16 @@ export function renderBypassScenario(
           <button id="submit" type="submit" formaction="">Sign in</button>
         </form>
       </body></html>`;
-    default: {
-      const unhandled: never = scenario;
-      throw new Error(`Unhandled bypass scenario: ${String(unhandled)}`);
-    }
+    case "relative-formaction-base-href":
+      return `<!doctype html><html><head><base href="${crossOrigin}/" /></head><body>
+        <form method="POST" action="${portalOrigin}/login">
+          <input id="username" name="username" type="text" />
+          <input id="password" name="password" type="password" />
+          <button id="submit" type="submit" formaction="submit">Sign in</button>
+        </form>
+      </body></html>`;
+    default:
+      return null;
   }
 }
 
@@ -115,6 +122,59 @@ export type ChromiumPortalFixture = {
   readonly resetCrossOriginHits: () => void;
   readonly close: () => Promise<void>;
 };
+
+const defaultPortalSelectors = {
+  usernameInput: "#username",
+  passwordInput: "#password",
+  submitButton: "#submit",
+  postLoginMarker: "#portal-home",
+  mfaMarker: "#mfa-challenge",
+  captchaMarker: "#captcha-challenge",
+  errorMarker: "#login-error",
+};
+
+export function setupPortalCaseFixture(
+  env: ChromiumPortalFixture,
+  caseRoot: string,
+  selectorOverrides: Readonly<Record<string, string>> = {},
+): {
+  readonly configPath: string;
+  readonly ephemeralRoot: string;
+  readonly fakeSecurityPath: string;
+  readonly capturedKeychainPath: string;
+} {
+  const etcDir = join(caseRoot, "etc");
+  const stateDir = join(caseRoot, "state");
+  const ephemeralRoot = testFolder("cp-");
+  mkdirSync(etcDir, { recursive: true, mode: 0o700 });
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  chmodSync(ephemeralRoot, 0o700);
+
+  const configPath = join(etcDir, "login.json");
+  writeFileSync(
+    configPath,
+    `${JSON.stringify({
+      portalOrigin: env.portalOriginText,
+      loginPath: "/login",
+      username: "parent@portal.example",
+      chromiumExecutablePath: env.chromeWrapperPath,
+      lockFilePath: join(stateDir, "helper.lock"),
+      circuitBreakerPath: join(stateDir, "circuit.json"),
+      timeoutMilliseconds: 20_000,
+      selectors: { ...defaultPortalSelectors, ...selectorOverrides },
+    })}\n`,
+  );
+  chmodSync(configPath, 0o400);
+
+  const capturedKeychainPath = join(caseRoot, "keychain-stdin.txt");
+  const fakeSecurityPath = join(caseRoot, "fake-security.sh");
+  writeFileSync(
+    fakeSecurityPath,
+    `#!/bin/sh\ncat > ${JSON.stringify(capturedKeychainPath)}\nexit 0\n`,
+  );
+  chmodSync(fakeSecurityPath, 0o700);
+  return { configPath, ephemeralRoot, fakeSecurityPath, capturedKeychainPath };
+}
 
 function findChromiumBinary(): string {
   const envPath = process.env.CHROME_EXECUTABLE_PATH;
@@ -157,7 +217,7 @@ export function readRequestBody(req: IncomingMessage): Promise<string> {
         req.destroy();
         reject(
           new Error(
-            `Request body exceeded ${String(maxRequestBodyBytes)} bytes.`,
+            `Request body exceeded ${String(maxRequestBodyBytes)} bytes. Repair: send a request body of at most ${String(maxRequestBodyBytes)} bytes.`,
           ),
         );
         return;
@@ -244,7 +304,9 @@ export async function createChromiumPortalFixture(
     },
   );
   if (gen.exitCode !== 0)
-    throw new Error(`openssl failed: ${gen.stderr.toString()}`);
+    throw new Error(
+      `openssl failed: ${gen.stderr.toString().trim()}. Repair: verify ${opensslPath} is installed and inspect the OpenSSL stderr above.`,
+    );
 
   const certPem = readFileSync(certPath);
   const keyPem = readFileSync(keyPath);

@@ -1,12 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { credentialLoader } from "../src/credentials.ts";
@@ -24,8 +17,8 @@ import {
   renderBypassScenario,
   renderLoginForm,
   renderSsoChooser,
+  setupPortalCaseFixture,
 } from "./support/chromium-portal-fixture.ts";
-import { testFolder } from "./support/test-folder.ts";
 
 const passwordEnvVar = "COMPASS_LOGIN_PASSWORD";
 
@@ -54,16 +47,6 @@ const readOnlyAcl: ReadAcl = () =>
     ],
   });
 
-const defaultSelectors = {
-  usernameInput: "#username",
-  passwordInput: "#password",
-  submitButton: "#submit",
-  postLoginMarker: "#portal-home",
-  mfaMarker: "#mfa-challenge",
-  captchaMarker: "#captcha-challenge",
-  errorMarker: "#login-error",
-};
-
 let envFixture: ChromiumPortalFixture | undefined;
 let activeScenario: Scenario = "happy";
 
@@ -85,6 +68,7 @@ function handlePostLogin(res: ServerResponse): void {
   switch (activeScenario) {
     case "happy":
     case "two-step-saml":
+    case "empty-formaction-base-href":
       res.writeHead(302, {
         Location: "/portal",
         "Set-Cookie": [
@@ -124,7 +108,7 @@ function handlePostLogin(res: ServerResponse): void {
     case "form-attribute-redirect":
     case "base-href-relative-action":
     case "decoy-hidden-alternate":
-    case "empty-formaction-base-href":
+    case "relative-formaction-base-href":
       res.writeHead(400);
       res.end("unexpected post");
       return;
@@ -145,21 +129,14 @@ function handleGetLogin(res: ServerResponse): void {
     res.end(renderSsoChooser(`${requireFixture().crossOriginText}/steal`));
     return;
   }
-  if (
-    activeScenario === "decoy-hidden-form" ||
-    activeScenario === "form-attribute-redirect" ||
-    activeScenario === "base-href-relative-action" ||
-    activeScenario === "decoy-hidden-alternate" ||
-    activeScenario === "empty-formaction-base-href"
-  ) {
-    const env = requireFixture();
-    res.end(
-      renderBypassScenario(
-        activeScenario,
-        env.portalOriginText,
-        env.crossOriginText,
-      ),
-    );
+  const env = requireFixture();
+  const bypassHtml = renderBypassScenario(
+    activeScenario,
+    env.portalOriginText,
+    env.crossOriginText,
+  );
+  if (bypassHtml !== null) {
+    res.end(bypassHtml);
     return;
   }
   const extraScript =
@@ -212,51 +189,8 @@ async function handleRequest(
   res.end("not found");
 }
 
-function setupCaseFixture(
-  caseRoot: string,
-  selectorOverrides: Readonly<Record<string, string>> = {},
-): {
-  readonly configPath: string;
-  readonly ephemeralRoot: string;
-  readonly fakeSecurityPath: string;
-  readonly capturedKeychainPath: string;
-} {
-  const etcDir = join(caseRoot, "etc");
-  const stateDir = join(caseRoot, "state");
-  const ephemeralRoot = testFolder("cp-");
-  mkdirSync(etcDir, { recursive: true, mode: 0o700 });
-  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  chmodSync(ephemeralRoot, 0o700);
-
-  const env = requireFixture();
-  const configPath = join(etcDir, "login.json");
-  writeFileSync(
-    configPath,
-    `${JSON.stringify({
-      portalOrigin: env.portalOriginText,
-      loginPath: "/login",
-      username: "parent@portal.example",
-      chromiumExecutablePath: env.chromeWrapperPath,
-      lockFilePath: join(stateDir, "helper.lock"),
-      circuitBreakerPath: join(stateDir, "circuit.json"),
-      timeoutMilliseconds: 20_000,
-      selectors: { ...defaultSelectors, ...selectorOverrides },
-    })}\n`,
-  );
-  chmodSync(configPath, 0o400);
-
-  const capturedKeychainPath = join(caseRoot, "keychain-stdin.txt");
-  const fakeSecurityPath = join(caseRoot, "fake-security.sh");
-  writeFileSync(
-    fakeSecurityPath,
-    `#!/bin/sh\ncat > ${JSON.stringify(capturedKeychainPath)}\nexit 0\n`,
-  );
-  chmodSync(fakeSecurityPath, 0o700);
-  return { configPath, ephemeralRoot, fakeSecurityPath, capturedKeychainPath };
-}
-
 async function runIntegrationCase(
-  fixture: ReturnType<typeof setupCaseFixture>,
+  fixture: ReturnType<typeof setupPortalCaseFixture>,
   secretPassword: string,
   includeSpki: boolean,
 ): Promise<{ readonly exitCode: number; readonly stderrText: string }> {
@@ -313,7 +247,11 @@ async function runScenarioCase(
   env.resetCrossOriginHits();
   const caseRoot = join(env.suiteRoot, caseName);
   mkdirSync(caseRoot, { recursive: true, mode: 0o700 });
-  const fixture = setupCaseFixture(caseRoot, options.selectorOverrides ?? {});
+  const fixture = setupPortalCaseFixture(
+    env,
+    caseRoot,
+    options.selectorOverrides ?? {},
+  );
   try {
     const result = await runIntegrationCase(
       fixture,
@@ -464,7 +402,7 @@ describe("Chromium loopback HTTPS integration", () => {
       "Alternate sign-in button targets unexpected origin",
     ],
     [
-      "empty-formaction-base-href",
+      "relative-formaction-base-href",
       {},
       "Login submit button targets unexpected origin",
     ],
@@ -490,4 +428,32 @@ describe("Chromium loopback HTTPS integration", () => {
     },
     30_000,
   );
+
+  test("submits empty formaction to document URL rather than cross-origin base href in Chromium", async () => {
+    const { exitCode, stderrText, keychainLine } = await runScenarioCase(
+      "case-empty-formaction-base-href",
+      "empty-formaction-base-href",
+      "empty-formaction-secret",
+    );
+    assertMintedGoldenSession(exitCode, stderrText, keychainLine);
+    expect(requireFixture().getCrossOriginHits()).toBe(0);
+  }, 30_000);
+
+  test("fails closed with selector-drift before filling when mfaMarker is malformed in Chromium", async () => {
+    const { exitCode, stderrText } = await runScenarioCase(
+      "case-malformed-mfa-selector",
+      "happy",
+      "malformed-selector-secret",
+      { selectorOverrides: { mfaMarker: "[" } },
+    );
+    assertExpectedExit(exitCode, 4, stderrText);
+    const parsed: unknown = JSON.parse(stderrText.trim());
+    expect(parsed).toMatchObject({
+      outcome: "selector-drift",
+      code: "DOMAIN_COMPASS_LOGIN_HANDOFF",
+    });
+    expect(String(readRuleEntry(parsed, "repair"))).toContain(
+      "could not be evaluated",
+    );
+  }, 30_000);
 });

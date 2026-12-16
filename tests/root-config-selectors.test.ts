@@ -131,6 +131,7 @@ describe("Root login config alternateSignInButton selector", () => {
         expect(parsed.ok).toBe(false);
         if (!parsed.ok) {
           expect(parsed.reason).toContain("selectors.alternateSignInButton");
+          expect(parsed.reason).toContain("Repair:");
         }
       } finally {
         rmSync(root, { recursive: true, force: true });
