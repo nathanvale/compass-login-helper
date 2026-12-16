@@ -3,6 +3,11 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import {
+  checkBrowserOriginGuard,
+  readBrowserLoginLocators,
+  readVisibleBrowserLocator,
+} from "./browser-login-selectors.ts";
 import type {
   BrowserOriginGuard,
   BrowserProcess,
@@ -12,7 +17,6 @@ import type {
 } from "./browser-session.ts";
 import {
   guardBrowserSession,
-  readBrowserOrigin,
   readBrowserProcess,
   signalBrowserProcess,
   signalBrowserSession,
@@ -90,47 +94,7 @@ async function hasVisibleSelector(
   selector: string,
   signal: AbortSignal,
 ): Promise<boolean> {
-  if (signal.aborted) {
-    throw new Error("Login aborted while inspecting page selectors.");
-  }
-  const matches = page.locator(selector);
-  let count: number;
-  try {
-    count = await matches.count();
-  } catch (error) {
-    if (signal.aborted) throw error;
-    return false;
-  }
-  for (let index = 0; index < count; index += 1) {
-    if (signal.aborted) {
-      throw new Error("Login aborted while inspecting page selectors.");
-    }
-    try {
-      if (await matches.nth(index).isVisible()) return true;
-    } catch (error) {
-      if (signal.aborted) throw error;
-    }
-  }
-  return false;
-}
-
-async function resolveFormActionOrigin(
-  page: BrowserSessionHost,
-  passwordSelector: string,
-): Promise<string | null> {
-  const formLocator = page.locator(`form:has(${passwordSelector})`).first();
-  const formCount = await formLocator.count();
-  const rawAction =
-    formCount === 0 ? "" : ((await formLocator.getAttribute("action")) ?? "");
-  try {
-    const resolved = new URL(
-      rawAction.length === 0 ? page.url() : rawAction,
-      page.url(),
-    );
-    return resolved.origin;
-  } catch {
-    return null;
-  }
+  return (await readVisibleBrowserLocator(page, selector, signal)) !== null;
 }
 
 async function inspectPostLoginPage(
@@ -139,26 +103,13 @@ async function inspectPostLoginPage(
   guard: BrowserOriginGuard,
   signal: AbortSignal,
 ): Promise<BrowserLoginOutcome | null> {
-  const allowedOrigin = credentials.portalOrigin.value;
-  if (guard.blockedCrossOriginPost !== null) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Blocked cross-origin POST to ${guard.blockedCrossOriginPost}.`,
-    };
-  }
-  if (guard.blockedCrossOrigin !== null) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Blocked cross-origin navigation to ${guard.blockedCrossOrigin}.`,
-    };
-  }
-  const currentOrigin = readBrowserOrigin(page.url());
-  if (currentOrigin !== allowedOrigin) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Top-frame navigated to unexpected origin ${currentOrigin ?? "unknown"}.`,
-    };
-  }
+  const originFailure = checkBrowserOriginGuard(
+    page,
+    credentials.portalOrigin.value,
+    guard,
+    false,
+  );
+  if (originFailure !== null) return originFailure;
   if (await hasVisibleSelector(page, credentials.selectors.mfaMarker, signal))
     return { kind: "mfa-wall", detail: "Portal requested MFA verification." };
   if (
@@ -234,6 +185,7 @@ async function runPageLoginFlow(
   timeoutMilliseconds: number,
   signal: AbortSignal,
 ): Promise<BrowserLoginOutcome> {
+  const deadline = Date.now() + timeoutMilliseconds;
   const allowedOrigin = credentials.portalOrigin.value;
   const loginUrl = `${allowedOrigin}${credentials.loginPath.value}`;
   await page.goto(loginUrl, {
@@ -241,54 +193,16 @@ async function runPageLoginFlow(
     timeout: timeoutMilliseconds,
   });
 
-  if (readBrowserOrigin(page.url()) !== allowedOrigin) {
-    return {
-      kind: "unexpected-origin",
-      detail: "Initial login page redirected outside the Portal origin.",
-    };
-  }
-  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker, signal))
-    return { kind: "mfa-wall", detail: "Portal displayed MFA before sign-in." };
-  if (
-    await hasVisibleSelector(page, credentials.selectors.captchaMarker, signal)
-  )
-    return {
-      kind: "captcha-wall",
-      detail: "Portal displayed CAPTCHA before sign-in.",
-    };
-
-  const hasUsername = await hasVisibleSelector(
+  const lookup = await readBrowserLoginLocators(
     page,
-    credentials.selectors.usernameInput,
+    credentials,
+    guard,
+    deadline,
+    timeoutMilliseconds,
     signal,
   );
-  const hasPassword = await hasVisibleSelector(
-    page,
-    credentials.selectors.passwordInput,
-    signal,
-  );
-  const hasSubmit = await hasVisibleSelector(
-    page,
-    credentials.selectors.submitButton,
-    signal,
-  );
-  if (!hasUsername || !hasPassword || !hasSubmit) {
-    return {
-      kind: "selector-drift",
-      detail: "Login form selectors were not found on the Portal login page.",
-    };
-  }
-
-  const actionOrigin = await resolveFormActionOrigin(
-    page,
-    credentials.selectors.passwordInput,
-  );
-  if (actionOrigin !== allowedOrigin) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Login form action targets unexpected origin ${actionOrigin ?? "unknown"}.`,
-    };
-  }
+  if (!lookup.ok) return lookup.refusal;
+  const formLocators = lookup.locators;
 
   if (signal.aborted) {
     return {
@@ -296,20 +210,18 @@ async function runPageLoginFlow(
       detail: "Login aborted before credential fill.",
     };
   }
-  await page
-    .locator(credentials.selectors.usernameInput)
-    .first()
-    .fill(credentials.username, { timeout: timeoutMilliseconds });
+  await formLocators.username.fill(credentials.username, {
+    timeout: timeoutMilliseconds,
+  });
   if (signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted before password fill.",
     };
   }
-  await page
-    .locator(credentials.selectors.passwordInput)
-    .first()
-    .fill(credentials.password.reveal(), { timeout: timeoutMilliseconds });
+  await formLocators.password.fill(credentials.password.reveal(), {
+    timeout: timeoutMilliseconds,
+  });
   if (signal.aborted) {
     return {
       kind: "timeout",
@@ -317,10 +229,7 @@ async function runPageLoginFlow(
     };
   }
 
-  await page
-    .locator(credentials.selectors.submitButton)
-    .first()
-    .click({ timeout: timeoutMilliseconds });
+  await formLocators.submit.click({ timeout: timeoutMilliseconds });
   if (signal.aborted) {
     return {
       kind: "timeout",

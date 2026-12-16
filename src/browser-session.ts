@@ -12,7 +12,7 @@ type BrowserSessionCookie = {
   readonly domain: string;
 };
 
-type BrowserSessionLocator = {
+export type BrowserSessionLocator = {
   first(): BrowserSessionLocator;
   nth(index: number): BrowserSessionLocator;
   count(): Promise<number>;

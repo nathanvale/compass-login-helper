@@ -36,6 +36,7 @@ export type LoginSelectors = {
   readonly usernameInput: string;
   readonly passwordInput: string;
   readonly submitButton: string;
+  readonly alternateSignInButton?: string;
   readonly postLoginMarker: string;
   readonly mfaMarker: string;
   readonly captchaMarker: string;
@@ -78,7 +79,7 @@ function parseNonEmptyString(raw: unknown, label: string): RuleCheck<string> {
   if (typeof raw !== "string")
     return ruleRefusal(`${label} must be a non-empty string.`);
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || controlCharacterPattern.test(trimmed))
+  if (trimmed.length === 0 || controlCharacterPattern.test(raw))
     return ruleRefusal(
       `${label} must be a non-empty string without control characters.`,
     );
@@ -122,53 +123,60 @@ function parseAbsolutePath(raw: unknown, label: string): RuleCheck<string> {
   return checked;
 }
 
+function parseSelectorField(
+  raw: object,
+  key: keyof LoginSelectors,
+): RuleCheck<string> {
+  return parseNonEmptyString(readRuleEntry(raw, key), `selectors.${key}`);
+}
+
+function parseOptionalSelector(
+  raw: object,
+  key: "alternateSignInButton",
+): RuleCheck<string | undefined> {
+  const value = readRuleEntry(raw, key);
+  if (value === undefined) return ruleValue(undefined);
+  return parseNonEmptyString(value, `selectors.${key}`);
+}
+
 function parseSelectors(raw: unknown): RuleCheck<LoginSelectors> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     return ruleRefusal("Root login config selectors must be a JSON object.");
-  const usernameInput = parseNonEmptyString(
-    readRuleEntry(raw, "usernameInput"),
-    "selectors.usernameInput",
-  );
+  const usernameInput = parseSelectorField(raw, "usernameInput");
   if (!usernameInput.ok) return usernameInput;
-  const passwordInput = parseNonEmptyString(
-    readRuleEntry(raw, "passwordInput"),
-    "selectors.passwordInput",
-  );
+  const passwordInput = parseSelectorField(raw, "passwordInput");
   if (!passwordInput.ok) return passwordInput;
-  const submitButton = parseNonEmptyString(
-    readRuleEntry(raw, "submitButton"),
-    "selectors.submitButton",
-  );
+  const submitButton = parseSelectorField(raw, "submitButton");
   if (!submitButton.ok) return submitButton;
-  const postLoginMarker = parseNonEmptyString(
-    readRuleEntry(raw, "postLoginMarker"),
-    "selectors.postLoginMarker",
+  const alternateSignInButton = parseOptionalSelector(
+    raw,
+    "alternateSignInButton",
   );
+  if (!alternateSignInButton.ok) return alternateSignInButton;
+  const postLoginMarker = parseSelectorField(raw, "postLoginMarker");
   if (!postLoginMarker.ok) return postLoginMarker;
-  const mfaMarker = parseNonEmptyString(
-    readRuleEntry(raw, "mfaMarker"),
-    "selectors.mfaMarker",
-  );
+  const mfaMarker = parseSelectorField(raw, "mfaMarker");
   if (!mfaMarker.ok) return mfaMarker;
-  const captchaMarker = parseNonEmptyString(
-    readRuleEntry(raw, "captchaMarker"),
-    "selectors.captchaMarker",
-  );
+  const captchaMarker = parseSelectorField(raw, "captchaMarker");
   if (!captchaMarker.ok) return captchaMarker;
-  const errorMarker = parseNonEmptyString(
-    readRuleEntry(raw, "errorMarker"),
-    "selectors.errorMarker",
-  );
+  const errorMarker = parseSelectorField(raw, "errorMarker");
   if (!errorMarker.ok) return errorMarker;
   return ruleValue({
     usernameInput: usernameInput.value,
     passwordInput: passwordInput.value,
     submitButton: submitButton.value,
+    ...(alternateSignInButton.value === undefined
+      ? {}
+      : { alternateSignInButton: alternateSignInButton.value }),
     postLoginMarker: postLoginMarker.value,
     mfaMarker: mfaMarker.value,
     captchaMarker: captchaMarker.value,
     errorMarker: errorMarker.value,
   });
+}
+
+function parsePathField(raw: object, key: string): RuleCheck<string> {
+  return parseAbsolutePath(readRuleEntry(raw, key), key);
 }
 
 function parseRootLoginConfigPayload(raw: unknown): RuleCheck<RootLoginConfig> {
@@ -183,20 +191,11 @@ function parseRootLoginConfigPayload(raw: unknown): RuleCheck<RootLoginConfig> {
     "username",
   );
   if (!username.ok) return username;
-  const chromiumExecutablePath = parseAbsolutePath(
-    readRuleEntry(raw, "chromiumExecutablePath"),
-    "chromiumExecutablePath",
-  );
+  const chromiumExecutablePath = parsePathField(raw, "chromiumExecutablePath");
   if (!chromiumExecutablePath.ok) return chromiumExecutablePath;
-  const lockFilePath = parseAbsolutePath(
-    readRuleEntry(raw, "lockFilePath"),
-    "lockFilePath",
-  );
+  const lockFilePath = parsePathField(raw, "lockFilePath");
   if (!lockFilePath.ok) return lockFilePath;
-  const circuitBreakerPath = parseAbsolutePath(
-    readRuleEntry(raw, "circuitBreakerPath"),
-    "circuitBreakerPath",
-  );
+  const circuitBreakerPath = parsePathField(raw, "circuitBreakerPath");
   if (!circuitBreakerPath.ok) return circuitBreakerPath;
   const timeoutMilliseconds = TimeoutMilliseconds.parse(
     readRuleEntry(raw, "timeoutMilliseconds"),
