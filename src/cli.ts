@@ -1,6 +1,5 @@
 import { writeSync } from "node:fs";
 import { userInfo } from "node:os";
-import { join } from "node:path";
 import { contractFor } from "agent-cli-kernel";
 import { commands } from "./commands.ts";
 import { credentialLoader } from "./credentials.ts";
@@ -11,6 +10,7 @@ import type {
   HelperSignalSeam,
 } from "./login-helper.ts";
 import { runLoginHelper } from "./login-helper.ts";
+import { readRootLoginConfigPath } from "./root-config.ts";
 import { IsoTimestamp } from "./rules.ts";
 
 void contractFor({
@@ -18,18 +18,6 @@ void contractFor({
   commands,
   installedAddons: [],
 });
-
-function defaultConfigPath(): string {
-  return join(
-    "/",
-    "usr",
-    "local",
-    "etc",
-    "nathanvale.com",
-    "compass",
-    "login.json",
-  );
-}
 
 function writeAndDrainStderr(line: string): Promise<void> {
   const bytes = Buffer.from(line, "utf8");
@@ -75,7 +63,7 @@ function defaultRepeatSignal(signal: HelperSignal): void {
 if (import.meta.main) {
   const expectedAclPrincipal = defaultExpectedAclPrincipal();
   const host: HelperHost = {
-    configPath: defaultConfigPath(),
+    configPath: readRootLoginConfigPath(process.env),
     expectedUid: 0,
     ...(expectedAclPrincipal === undefined ? {} : { expectedAclPrincipal }),
     loadLoginCredentials: credentialLoader(process.env),

@@ -19,6 +19,7 @@ const groupOrOtherWritableBits = 0o022;
 const ownerExecuteBit = 0o100;
 const controlCharacterPattern = /\p{Cc}/u;
 const aclLinePattern = /^\s*\d+:\s+(\S+)\s+(allow|deny)\s+(.+)$/;
+const loginConfigDirEnvVar = "COMPASS_LOGIN_CONFIG_DIR";
 
 type AclEntry = {
   readonly principal: string;
@@ -89,6 +90,28 @@ function isCanonicalAbsolutePath(filePath: string): boolean {
   if (resolve(filePath) !== filePath) return false;
   const segments = filePath.split("/");
   return !segments.includes(".") && !segments.includes("..");
+}
+
+export function readRootLoginConfigPath(
+  environment: Readonly<Record<string, string | undefined>>,
+): RuleCheck<string> {
+  const rawDir = new Map(Object.entries(environment)).get(loginConfigDirEnvVar);
+  if (rawDir === undefined) {
+    return ruleValue(join("/", "usr", "local", "etc", "compass", "login.json"));
+  }
+  if (
+    rawDir.length === 0 ||
+    rawDir.trim() !== rawDir ||
+    controlCharacterPattern.test(rawDir) ||
+    !rawDir.isWellFormed() ||
+    rawDir === "/" ||
+    !isCanonicalAbsolutePath(rawDir)
+  ) {
+    return ruleRefusal(
+      `${loginConfigDirEnvVar} must be a canonical absolute directory path.`,
+    );
+  }
+  return ruleValue(join(rawDir, "login.json"));
 }
 
 function parseAbsolutePath(raw: unknown, label: string): RuleCheck<string> {
