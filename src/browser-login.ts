@@ -3,6 +3,12 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import type { PreSubmitRefusal } from "./browser-login-selectors.ts";
+import {
+  checkBrowserOriginGuard,
+  checkVisibleSelector,
+  readBrowserLoginLocators,
+} from "./browser-login-selectors.ts";
 import type {
   BrowserOriginGuard,
   BrowserProcess,
@@ -12,7 +18,6 @@ import type {
 } from "./browser-session.ts";
 import {
   guardBrowserSession,
-  readBrowserOrigin,
   readBrowserProcess,
   signalBrowserProcess,
   signalBrowserSession,
@@ -31,13 +36,9 @@ const tlsErrorMarkers = [
 ];
 
 export type BrowserLoginRefusal =
-  | { readonly kind: "mfa-wall"; readonly detail: string }
-  | { readonly kind: "captcha-wall"; readonly detail: string }
-  | { readonly kind: "selector-drift"; readonly detail: string }
-  | { readonly kind: "unexpected-origin"; readonly detail: string }
+  | PreSubmitRefusal
   | { readonly kind: "credentials-rejected"; readonly detail: string }
-  | { readonly kind: "tls-error"; readonly detail: string }
-  | { readonly kind: "timeout"; readonly detail: string };
+  | { readonly kind: "tls-error"; readonly detail: string };
 
 export type BrowserLoginOutcome =
   | { readonly kind: "minted"; readonly session: RedactedSession }
@@ -49,6 +50,7 @@ type BrowserLoginRequest = {
   readonly chromiumExecutablePath: string;
   readonly timeoutMilliseconds: TimeoutMilliseconds;
   readonly signal: AbortSignal;
+  readonly now?: () => number;
   readonly spkiAllowlist?: readonly string[];
   readonly ephemeralRoot?: string;
   readonly shutdownMilliseconds?: number;
@@ -85,111 +87,74 @@ function cookieMatchesHost(
   );
 }
 
-async function hasVisibleSelector(
-  page: BrowserSessionHost,
-  selector: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  if (signal.aborted) {
-    throw new Error("Login aborted while inspecting page selectors.");
-  }
-  const matches = page.locator(selector);
-  let count: number;
-  try {
-    count = await matches.count();
-  } catch (error) {
-    if (signal.aborted) throw error;
-    return false;
-  }
-  for (let index = 0; index < count; index += 1) {
-    if (signal.aborted) {
-      throw new Error("Login aborted while inspecting page selectors.");
-    }
-    try {
-      if (await matches.nth(index).isVisible()) return true;
-    } catch (error) {
-      if (signal.aborted) throw error;
-    }
-  }
-  return false;
-}
+type PageLoginFlowRequest = {
+  readonly context: BrowserSession;
+  readonly page: BrowserSessionHost;
+  readonly credentials: LoginCredentials;
+  readonly guard: BrowserOriginGuard;
+  readonly timeout: TimeoutMilliseconds;
+  readonly now: () => number;
+  readonly signal: AbortSignal;
+};
 
-async function resolveFormActionOrigin(
-  page: BrowserSessionHost,
-  passwordSelector: string,
-): Promise<string | null> {
-  const formLocator = page.locator(`form:has(${passwordSelector})`).first();
-  const formCount = await formLocator.count();
-  const rawAction =
-    formCount === 0 ? "" : ((await formLocator.getAttribute("action")) ?? "");
-  try {
-    const resolved = new URL(
-      rawAction.length === 0 ? page.url() : rawAction,
-      page.url(),
-    );
-    return resolved.origin;
-  } catch {
-    return null;
-  }
-}
+type PostLoginPageCheck = Pick<
+  PageLoginFlowRequest,
+  "page" | "credentials" | "guard" | "signal"
+>;
 
 async function inspectPostLoginPage(
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  signal: AbortSignal,
+  check: PostLoginPageCheck,
 ): Promise<BrowserLoginOutcome | null> {
-  const allowedOrigin = credentials.portalOrigin.value;
-  if (guard.blockedCrossOriginPost !== null) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Blocked cross-origin POST to ${guard.blockedCrossOriginPost}.`,
-    };
+  const originFailure = checkBrowserOriginGuard({
+    page: check.page,
+    portalOrigin: check.credentials.portalOrigin,
+    guard: check.guard,
+    phase: "follow-up",
+  });
+  if (originFailure !== null) return originFailure;
+  const refusalMarkers: readonly (readonly [string, BrowserLoginOutcome])[] = [
+    [
+      check.credentials.selectors.mfaMarker,
+      { kind: "mfa-wall", detail: "Portal requested MFA verification." },
+    ],
+    [
+      check.credentials.selectors.captchaMarker,
+      {
+        kind: "captcha-wall",
+        detail: "Portal requested CAPTCHA verification.",
+      },
+    ],
+    [
+      check.credentials.selectors.errorMarker,
+      {
+        kind: "credentials-rejected",
+        detail: "Portal rejected the supplied credentials.",
+      },
+    ],
+    [
+      check.credentials.selectors.passwordInput,
+      {
+        kind: "credentials-rejected",
+        detail: "Password input remained visible after login submission.",
+      },
+    ],
+  ];
+  for (const [selector, refusal] of refusalMarkers) {
+    const lookup = await checkVisibleSelector(
+      check.page,
+      selector,
+      check.signal,
+    );
+    if (!lookup.ok) return lookup.refusal;
+    if (lookup.visible) return refusal;
   }
-  if (guard.blockedCrossOrigin !== null) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Blocked cross-origin navigation to ${guard.blockedCrossOrigin}.`,
-    };
-  }
-  const currentOrigin = readBrowserOrigin(page.url());
-  if (currentOrigin !== allowedOrigin) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Top-frame navigated to unexpected origin ${currentOrigin ?? "unknown"}.`,
-    };
-  }
-  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker, signal))
-    return { kind: "mfa-wall", detail: "Portal requested MFA verification." };
-  if (
-    await hasVisibleSelector(page, credentials.selectors.captchaMarker, signal)
-  )
-    return {
-      kind: "captcha-wall",
-      detail: "Portal requested CAPTCHA verification.",
-    };
-  if (await hasVisibleSelector(page, credentials.selectors.errorMarker, signal))
-    return {
-      kind: "credentials-rejected",
-      detail: "Portal rejected the supplied credentials.",
-    };
-  const passwordStillPresent = await hasVisibleSelector(
-    page,
-    credentials.selectors.passwordInput,
-    signal,
+  const postLoginVisible = await checkVisibleSelector(
+    check.page,
+    check.credentials.selectors.postLoginMarker,
+    check.signal,
   );
-  if (passwordStillPresent) {
-    return {
-      kind: "credentials-rejected",
-      detail: "Password input remained visible after login submission.",
-    };
-  }
-  const postLoginVisible = await hasVisibleSelector(
-    page,
-    credentials.selectors.postLoginMarker,
-    signal,
-  );
-  if (!postLoginVisible) {
+  if (!postLoginVisible.ok) return postLoginVisible.refusal;
+  if (!postLoginVisible.visible) {
     return {
       kind: "selector-drift",
       detail: "Expected post-login marker was absent after sign-in.",
@@ -227,119 +192,74 @@ async function extractOriginSession(
 }
 
 async function runPageLoginFlow(
-  context: BrowserSession,
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  timeoutMilliseconds: number,
-  signal: AbortSignal,
+  flow: PageLoginFlowRequest,
 ): Promise<BrowserLoginOutcome> {
-  const allowedOrigin = credentials.portalOrigin.value;
-  const loginUrl = `${allowedOrigin}${credentials.loginPath.value}`;
-  await page.goto(loginUrl, {
+  const timeoutMilliseconds = flow.timeout.value;
+  const deadline = flow.now() + timeoutMilliseconds;
+  const allowedOrigin = flow.credentials.portalOrigin.value;
+  const loginUrl = `${allowedOrigin}${flow.credentials.loginPath.value}`;
+  await flow.page.goto(loginUrl, {
     waitUntil: "domcontentloaded",
     timeout: timeoutMilliseconds,
   });
 
-  if (readBrowserOrigin(page.url()) !== allowedOrigin) {
-    return {
-      kind: "unexpected-origin",
-      detail: "Initial login page redirected outside the Portal origin.",
-    };
-  }
-  if (await hasVisibleSelector(page, credentials.selectors.mfaMarker, signal))
-    return { kind: "mfa-wall", detail: "Portal displayed MFA before sign-in." };
-  if (
-    await hasVisibleSelector(page, credentials.selectors.captchaMarker, signal)
-  )
-    return {
-      kind: "captcha-wall",
-      detail: "Portal displayed CAPTCHA before sign-in.",
-    };
+  const lookup = await readBrowserLoginLocators({
+    page: flow.page,
+    credentials: flow.credentials,
+    guard: flow.guard,
+    deadline,
+    timeout: flow.timeout,
+    now: flow.now,
+    signal: flow.signal,
+  });
+  if (!lookup.ok) return lookup.refusal;
+  const formLocators = lookup.locators;
 
-  const hasUsername = await hasVisibleSelector(
-    page,
-    credentials.selectors.usernameInput,
-    signal,
-  );
-  const hasPassword = await hasVisibleSelector(
-    page,
-    credentials.selectors.passwordInput,
-    signal,
-  );
-  const hasSubmit = await hasVisibleSelector(
-    page,
-    credentials.selectors.submitButton,
-    signal,
-  );
-  if (!hasUsername || !hasPassword || !hasSubmit) {
-    return {
-      kind: "selector-drift",
-      detail: "Login form selectors were not found on the Portal login page.",
-    };
-  }
-
-  const actionOrigin = await resolveFormActionOrigin(
-    page,
-    credentials.selectors.passwordInput,
-  );
-  if (actionOrigin !== allowedOrigin) {
-    return {
-      kind: "unexpected-origin",
-      detail: `Login form action targets unexpected origin ${actionOrigin ?? "unknown"}.`,
-    };
-  }
-
-  if (signal.aborted) {
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted before credential fill.",
     };
   }
-  await page
-    .locator(credentials.selectors.usernameInput)
-    .first()
-    .fill(credentials.username, { timeout: timeoutMilliseconds });
-  if (signal.aborted) {
+  await formLocators.username.fill(flow.credentials.username, {
+    timeout: timeoutMilliseconds,
+  });
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted before password fill.",
     };
   }
-  await page
-    .locator(credentials.selectors.passwordInput)
-    .first()
-    .fill(credentials.password.reveal(), { timeout: timeoutMilliseconds });
-  if (signal.aborted) {
+  await formLocators.password.fill(flow.credentials.password.reveal(), {
+    timeout: timeoutMilliseconds,
+  });
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted before login submission.",
     };
   }
 
-  await page
-    .locator(credentials.selectors.submitButton)
-    .first()
-    .click({ timeout: timeoutMilliseconds });
-  if (signal.aborted) {
+  await formLocators.submit.click({ timeout: timeoutMilliseconds });
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted after login submission.",
     };
   }
-  await page
+  await flow.page
     .waitForLoadState("networkidle", { timeout: timeoutMilliseconds })
     .catch(() => undefined);
-  if (signal.aborted) {
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted while waiting for login response.",
     };
   }
 
-  const failure = await inspectPostLoginPage(page, credentials, guard, signal);
+  const failure = await inspectPostLoginPage(flow);
   if (failure !== null) return failure;
-  return await extractOriginSession(context, credentials);
+  return await extractOriginSession(flow.context, flow.credentials);
 }
 
 function classifyBrowserError(
@@ -438,14 +358,15 @@ export async function runPlaywrightLogin(
       request.credentials.portalOrigin.value,
       guard,
     );
-    return await runPageLoginFlow(
+    return await runPageLoginFlow({
       context,
       page,
-      request.credentials,
+      credentials: request.credentials,
       guard,
-      request.timeoutMilliseconds.value,
-      request.signal,
-    );
+      timeout: request.timeoutMilliseconds,
+      now: request.now ?? Date.now,
+      signal: request.signal,
+    });
   } catch (error) {
     return classifyBrowserError(error, request.signal, secrets);
   } finally {

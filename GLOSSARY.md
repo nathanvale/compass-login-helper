@@ -81,7 +81,7 @@ The validated **Portal** username, **Redacted password**, **Portal origin**, **L
 The Strangler Fig seam that resolves **Login credentials** from **Root login config** and the single-secret password channel.
 
 **Login selectors**:
-The CSS selector set in **Root login config** locating the **Portal** sign-in form inputs, submit button, post-login marker, MFA marker, CAPTCHA marker, and error marker.
+The CSS selector set in **Root login config** locating the **Portal** sign-in form inputs, submit button, optional alternate sign-in button, post-login marker, MFA marker, CAPTCHA marker, and error marker.
 
 **Chromium**:
 The pinned Chromium browser executable launched by **Playwright** in an ephemeral profile to perform **Portal** sign-in.
