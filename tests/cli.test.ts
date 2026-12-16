@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { readRuleEntry } from "../src/rules.ts";
 import { testFolder } from "./support/test-folder.ts";
@@ -10,6 +16,15 @@ const configEnvVar = "COMPASS_LOGIN_CONFIG";
 const repoRoot = resolve(import.meta.dir, "..");
 const cli = join(repoRoot, "src/cli.ts");
 const wrapperPath = join(repoRoot, "scripts/login-helper");
+const expectedConfigDir = join(
+  "/",
+  "usr",
+  "local",
+  "etc",
+  "nathanvale.com",
+  "compass",
+);
+const legacyConfigDir = join("/", "usr", "local", "etc", "compass");
 
 test("unknown CLI flags withhold stdout, emit usage JSON to stderr, and exit 2", () => {
   const elsewhere = testFolder("cli-usage-");
@@ -55,7 +70,7 @@ test("importing src/cli.ts with --login prints nothing and exits 0", () => {
   }
 });
 
-test("real helper CLI ignores poisoned cwd .env and ships executable --no-env-file wrapper", () => {
+test("real helper CLI targets namespaced Root login config, ignores poisoned cwd .env, and ships executable --no-env-file wrapper", () => {
   const elsewhere = testFolder("cli-dotenv-");
   try {
     const evilConfigPath = join(elsewhere, "evil.json");
@@ -104,10 +119,17 @@ test("real helper CLI ignores poisoned cwd .env and ships executable --no-env-fi
     });
     expect(stderr).not.toContain("poisoned-secret");
     expect(stderr).not.toContain(evilConfigPath);
-    expect(JSON.parse(stderr.trim())).toMatchObject({
+    expect(stderr).not.toContain(legacyConfigDir);
+    const parsedStderr: unknown = JSON.parse(stderr.trim());
+    expect(parsedStderr).toMatchObject({
       outcome: "config-refused",
       code: null,
     });
+    if (!existsSync(expectedConfigDir)) {
+      expect(String(readRuleEntry(parsedStderr, "repair"))).toContain(
+        expectedConfigDir,
+      );
+    }
   } finally {
     rmSync(elsewhere, { recursive: true, force: true });
   }
