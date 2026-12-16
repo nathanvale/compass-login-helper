@@ -6,6 +6,7 @@ import type {
 } from "./browser-session.ts";
 import { readBrowserOrigin } from "./browser-session.ts";
 import type { LoginCredentials } from "./credentials.ts";
+import type { PortalOrigin, TimeoutMilliseconds } from "./rules.ts";
 
 export type PreSubmitRefusal =
   | { readonly kind: "mfa-wall"; readonly detail: string }
@@ -129,57 +130,84 @@ async function readSubmitTargetOrigin(
   );
 }
 
+type OriginCheckPhase = "initial" | "follow-up";
+
+type BrowserOriginGuardCheck = {
+  readonly page: BrowserSessionHost;
+  readonly portalOrigin: PortalOrigin;
+  readonly guard: BrowserOriginGuard;
+  readonly phase: OriginCheckPhase;
+};
+
+type PreLoginWallCheck = {
+  readonly page: BrowserSessionHost;
+  readonly credentials: LoginCredentials;
+  readonly guard: BrowserOriginGuard;
+  readonly signal: AbortSignal;
+  readonly phase: OriginCheckPhase;
+};
+
+type BrowserLoginLocatorRequest = {
+  readonly page: BrowserSessionHost;
+  readonly credentials: LoginCredentials;
+  readonly guard: BrowserOriginGuard;
+  readonly deadline: number;
+  readonly timeout: TimeoutMilliseconds;
+  readonly now: () => number;
+  readonly signal: AbortSignal;
+};
+
 export function checkBrowserOriginGuard(
-  page: BrowserSessionHost,
-  allowedOrigin: string,
-  guard: BrowserOriginGuard,
-  initial: boolean,
+  check: BrowserOriginGuardCheck,
 ): PreSubmitRefusal | null {
-  if (guard.blockedCrossOriginPost !== null) {
+  if (check.guard.blockedCrossOriginPost !== null) {
     return {
       kind: "unexpected-origin",
-      detail: `Blocked cross-origin POST to ${guard.blockedCrossOriginPost}.`,
+      detail: `Blocked cross-origin POST to ${check.guard.blockedCrossOriginPost}.`,
     };
   }
-  if (guard.blockedCrossOrigin !== null) {
+  if (check.guard.blockedCrossOrigin !== null) {
     return {
       kind: "unexpected-origin",
-      detail: `Blocked cross-origin navigation to ${guard.blockedCrossOrigin}.`,
+      detail: `Blocked cross-origin navigation to ${check.guard.blockedCrossOrigin}.`,
     };
   }
-  const currentOrigin = readBrowserOrigin(page.url());
-  if (currentOrigin !== allowedOrigin) {
+  const currentOrigin = readBrowserOrigin(check.page.url());
+  if (currentOrigin !== check.portalOrigin.value) {
     return {
       kind: "unexpected-origin",
-      detail: initial
-        ? "Initial login page redirected outside the Portal origin."
-        : `Top-frame navigated to unexpected origin ${currentOrigin ?? "unknown"}.`,
+      detail:
+        check.phase === "initial"
+          ? "Initial login page redirected outside the Portal origin."
+          : `Top-frame navigated to unexpected origin ${currentOrigin ?? "unknown"}.`,
     };
   }
   return null;
 }
 
 async function checkPreLoginWalls(
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  signal: AbortSignal,
-  initial: boolean,
+  check: PreLoginWallCheck,
 ): Promise<PreSubmitRefusal | null> {
-  const originFailure = checkBrowserOriginGuard(
-    page,
-    credentials.portalOrigin.value,
-    guard,
-    initial,
-  );
+  const originFailure = checkBrowserOriginGuard({
+    page: check.page,
+    portalOrigin: check.credentials.portalOrigin,
+    guard: check.guard,
+    phase: check.phase,
+  });
   if (originFailure !== null) return originFailure;
-  if (await checkVisibleSelector(page, credentials.selectors.mfaMarker, signal))
+  if (
+    await checkVisibleSelector(
+      check.page,
+      check.credentials.selectors.mfaMarker,
+      check.signal,
+    )
+  )
     return { kind: "mfa-wall", detail: "Portal displayed MFA before sign-in." };
   if (
     await checkVisibleSelector(
-      page,
-      credentials.selectors.captchaMarker,
-      signal,
+      check.page,
+      check.credentials.selectors.captchaMarker,
+      check.signal,
     )
   )
     return {
@@ -224,24 +252,21 @@ const transitionAborted: LoginLocatorLookup = {
 };
 
 async function pollAlternateSignInStep(
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  signal: AbortSignal,
+  request: BrowserLoginLocatorRequest,
 ): Promise<LoginLocatorLookup | null> {
-  if (signal.aborted) return transitionAborted;
-  const wall = await checkPreLoginWalls(
-    page,
-    credentials,
-    guard,
-    signal,
-    false,
-  );
+  if (request.signal.aborted) return transitionAborted;
+  const wall = await checkPreLoginWalls({
+    page: request.page,
+    credentials: request.credentials,
+    guard: request.guard,
+    signal: request.signal,
+    phase: "follow-up",
+  });
   if (wall !== null) return { ok: false, refusal: wall };
   const locators = await findLoginFormLocators(
-    page,
-    credentials.selectors,
-    signal,
+    request.page,
+    request.credentials.selectors,
+    request.signal,
   );
   return locators === null ? null : { ok: true, locators };
 }
@@ -262,36 +287,22 @@ async function pauseTransitionStep(
 }
 
 async function waitForAlternateSignInForm(
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  deadline: number,
-  timeoutMilliseconds: number,
-  signal: AbortSignal,
+  request: BrowserLoginLocatorRequest,
 ): Promise<LoginLocatorLookup> {
-  const remainingBudget = Math.max(0, deadline - Date.now());
+  const startedAt = request.now();
+  const remainingBudget = Math.max(0, request.deadline - startedAt);
   const waitDeadline =
-    Date.now() + Math.min(timeoutMilliseconds, remainingBudget);
+    startedAt + Math.min(request.timeout.value, remainingBudget);
   for (;;) {
-    const step = await pollAlternateSignInStep(
-      page,
-      credentials,
-      guard,
-      signal,
-    );
+    const step = await pollAlternateSignInStep(request);
     if (step !== null) return step;
-    const remaining = waitDeadline - Date.now();
+    const remaining = waitDeadline - request.now();
     if (remaining <= 0) break;
-    if (!(await pauseTransitionStep(remaining, signal))) {
+    if (!(await pauseTransitionStep(remaining, request.signal))) {
       return transitionAborted;
     }
   }
-  const finalStep = await pollAlternateSignInStep(
-    page,
-    credentials,
-    guard,
-    signal,
-  );
+  const finalStep = await pollAlternateSignInStep(request);
   if (finalStep !== null) return finalStep;
   return {
     ok: false,
@@ -304,14 +315,9 @@ async function waitForAlternateSignInForm(
 }
 
 async function openAlternateSignInForm(
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  deadline: number,
-  timeoutMilliseconds: number,
-  signal: AbortSignal,
+  request: BrowserLoginLocatorRequest,
 ): Promise<LoginLocatorLookup> {
-  const alternateSelector = credentials.selectors.alternateSignInButton;
+  const alternateSelector = request.credentials.selectors.alternateSignInButton;
   if (alternateSelector === undefined) {
     return {
       ok: false,
@@ -322,9 +328,9 @@ async function openAlternateSignInForm(
     };
   }
   const alternateButton = await readVisibleBrowserLocator(
-    page,
+    request.page,
     alternateSelector,
-    signal,
+    request.signal,
   );
   if (alternateButton === null) {
     return {
@@ -335,8 +341,11 @@ async function openAlternateSignInForm(
       },
     };
   }
-  const targetOrigin = await readSubmitTargetOrigin(alternateButton, signal);
-  if (targetOrigin !== credentials.portalOrigin.value) {
+  const targetOrigin = await readSubmitTargetOrigin(
+    alternateButton,
+    request.signal,
+  );
+  if (targetOrigin !== request.credentials.portalOrigin.value) {
     return {
       ok: false,
       refusal: {
@@ -345,7 +354,7 @@ async function openAlternateSignInForm(
       },
     };
   }
-  if (signal.aborted) {
+  if (request.signal.aborted) {
     return {
       ok: false,
       refusal: {
@@ -355,8 +364,8 @@ async function openAlternateSignInForm(
     };
   }
   const remainingForClick = Math.min(
-    timeoutMilliseconds,
-    deadline - Date.now(),
+    request.timeout.value,
+    request.deadline - request.now(),
   );
   if (remainingForClick <= 0) {
     return {
@@ -368,53 +377,37 @@ async function openAlternateSignInForm(
     };
   }
   await alternateButton.click({ timeout: remainingForClick });
-  return await waitForAlternateSignInForm(
-    page,
-    credentials,
-    guard,
-    deadline,
-    timeoutMilliseconds,
-    signal,
-  );
+  return await waitForAlternateSignInForm(request);
 }
 
 export async function readBrowserLoginLocators(
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  deadline: number,
-  timeoutMilliseconds: number,
-  signal: AbortSignal,
+  request: BrowserLoginLocatorRequest,
 ): Promise<LoginLocatorLookup> {
-  const preLoginWall = await checkPreLoginWalls(
-    page,
-    credentials,
-    guard,
-    signal,
-    true,
-  );
+  const preLoginWall = await checkPreLoginWalls({
+    page: request.page,
+    credentials: request.credentials,
+    guard: request.guard,
+    signal: request.signal,
+    phase: "initial",
+  });
   if (preLoginWall !== null) return { ok: false, refusal: preLoginWall };
 
   let locators = await findLoginFormLocators(
-    page,
-    credentials.selectors,
-    signal,
+    request.page,
+    request.credentials.selectors,
+    request.signal,
   );
   if (locators === null) {
-    const alternate = await openAlternateSignInForm(
-      page,
-      credentials,
-      guard,
-      deadline,
-      timeoutMilliseconds,
-      signal,
-    );
+    const alternate = await openAlternateSignInForm(request);
     if (!alternate.ok) return alternate;
     locators = alternate.locators;
   }
 
-  const allowedOrigin = credentials.portalOrigin.value;
-  const actionOrigin = await readFormActionOrigin(locators.password, signal);
+  const allowedOrigin = request.credentials.portalOrigin.value;
+  const actionOrigin = await readFormActionOrigin(
+    locators.password,
+    request.signal,
+  );
   if (actionOrigin !== allowedOrigin) {
     return {
       ok: false,
@@ -424,7 +417,10 @@ export async function readBrowserLoginLocators(
       },
     };
   }
-  const submitOrigin = await readSubmitTargetOrigin(locators.submit, signal);
+  const submitOrigin = await readSubmitTargetOrigin(
+    locators.submit,
+    request.signal,
+  );
   if (submitOrigin !== allowedOrigin) {
     return {
       ok: false,

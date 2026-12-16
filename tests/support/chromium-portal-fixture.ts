@@ -142,11 +142,38 @@ function findChromiumBinary(): string {
   );
 }
 
+const maxRequestBodyBytes = 65_536;
+
 export function readRequestBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    let totalBytes = 0;
+    let settled = false;
+    req.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxRequestBodyBytes) {
+        settled = true;
+        req.destroy();
+        reject(
+          new Error(
+            `Request body exceeded ${String(maxRequestBodyBytes)} bytes.`,
+          ),
+        );
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
   });
 }
 
@@ -156,11 +183,21 @@ async function startHttpsLoopback(
   onRequest: (req: IncomingMessage, res: ServerResponse) => void,
 ): Promise<{ readonly server: Server; readonly origin: string }> {
   const server = createServer({ key, cert }, onRequest);
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error): void => {
+      reject(error);
+    };
+    server.once("error", onError);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", onError);
+      resolve();
+    });
   });
   const address = server.address();
   if (address === null || typeof address === "string") {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
     throw new Error("Expected TCP loopback server address.");
   }
   return { server, origin: `https://127.0.0.1:${String(address.port)}` };
@@ -183,22 +220,29 @@ export async function createChromiumPortalFixture(
   const keyPath = join(suiteRoot, "key.pem");
   const certPath = join(suiteRoot, "cert.pem");
   const opensslPath = join("/", "usr", "bin", "openssl");
-  const gen = Bun.spawnSync([
-    opensslPath,
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-keyout",
-    keyPath,
-    "-out",
-    certPath,
-    "-days",
-    "1",
-    "-nodes",
-    "-subj",
-    "/CN=127.0.0.1",
-  ]);
+  const gen = Bun.spawnSync(
+    [
+      opensslPath,
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-nodes",
+      "-subj",
+      "/CN=127.0.0.1",
+    ],
+    {
+      env: {
+        PATH: `${join("/", "usr", "bin")}:${join("/", "bin")}`,
+      },
+    },
+  );
   if (gen.exitCode !== 0)
     throw new Error(`openssl failed: ${gen.stderr.toString()}`);
 
@@ -210,13 +254,30 @@ export async function createChromiumPortalFixture(
 
   let crossOriginHits = 0;
   const portal = await startHttpsLoopback(keyPem, certPem, (req, res) => {
-    void onPortalRequest(req, res);
+    void onPortalRequest(req, res).catch((error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (!res.destroyed && !res.writableEnded) {
+        if (!res.headersSent) {
+          res.writeHead(500, { "Content-Type": "text/plain" });
+        }
+        res.end(detail);
+      }
+    });
   });
-  const crossOrigin = await startHttpsLoopback(keyPem, certPem, (_req, res) => {
-    crossOriginHits += 1;
-    res.writeHead(200, { "Content-Type": "text/plain" });
-    res.end("cross-origin-hit");
-  });
+  let crossOrigin: { readonly server: Server; readonly origin: string };
+  try {
+    crossOrigin = await startHttpsLoopback(keyPem, certPem, (_req, res) => {
+      crossOriginHits += 1;
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("cross-origin-hit");
+    });
+  } catch (error) {
+    await new Promise<void>((resolve) => {
+      portal.server.close(() => resolve());
+    });
+    rmSync(suiteRoot, { recursive: true, force: true });
+    throw error;
+  }
 
   return {
     suiteRoot,

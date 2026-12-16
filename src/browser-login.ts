@@ -50,6 +50,7 @@ type BrowserLoginRequest = {
   readonly chromiumExecutablePath: string;
   readonly timeoutMilliseconds: TimeoutMilliseconds;
   readonly signal: AbortSignal;
+  readonly now?: () => number;
   readonly spkiAllowlist?: readonly string[];
   readonly ephemeralRoot?: string;
   readonly shutdownMilliseconds?: number;
@@ -86,26 +87,44 @@ function cookieMatchesHost(
   );
 }
 
+type PageLoginFlowRequest = {
+  readonly context: BrowserSession;
+  readonly page: BrowserSessionHost;
+  readonly credentials: LoginCredentials;
+  readonly guard: BrowserOriginGuard;
+  readonly timeout: TimeoutMilliseconds;
+  readonly now: () => number;
+  readonly signal: AbortSignal;
+};
+
+type PostLoginPageCheck = Pick<
+  PageLoginFlowRequest,
+  "page" | "credentials" | "guard" | "signal"
+>;
+
 async function inspectPostLoginPage(
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  signal: AbortSignal,
+  check: PostLoginPageCheck,
 ): Promise<BrowserLoginOutcome | null> {
-  const originFailure = checkBrowserOriginGuard(
-    page,
-    credentials.portalOrigin.value,
-    guard,
-    false,
-  );
+  const originFailure = checkBrowserOriginGuard({
+    page: check.page,
+    portalOrigin: check.credentials.portalOrigin,
+    guard: check.guard,
+    phase: "follow-up",
+  });
   if (originFailure !== null) return originFailure;
-  if (await checkVisibleSelector(page, credentials.selectors.mfaMarker, signal))
+  if (
+    await checkVisibleSelector(
+      check.page,
+      check.credentials.selectors.mfaMarker,
+      check.signal,
+    )
+  )
     return { kind: "mfa-wall", detail: "Portal requested MFA verification." };
   if (
     await checkVisibleSelector(
-      page,
-      credentials.selectors.captchaMarker,
-      signal,
+      check.page,
+      check.credentials.selectors.captchaMarker,
+      check.signal,
     )
   )
     return {
@@ -113,16 +132,20 @@ async function inspectPostLoginPage(
       detail: "Portal requested CAPTCHA verification.",
     };
   if (
-    await checkVisibleSelector(page, credentials.selectors.errorMarker, signal)
+    await checkVisibleSelector(
+      check.page,
+      check.credentials.selectors.errorMarker,
+      check.signal,
+    )
   )
     return {
       kind: "credentials-rejected",
       detail: "Portal rejected the supplied credentials.",
     };
   const passwordStillPresent = await checkVisibleSelector(
-    page,
-    credentials.selectors.passwordInput,
-    signal,
+    check.page,
+    check.credentials.selectors.passwordInput,
+    check.signal,
   );
   if (passwordStillPresent) {
     return {
@@ -131,9 +154,9 @@ async function inspectPostLoginPage(
     };
   }
   const postLoginVisible = await checkVisibleSelector(
-    page,
-    credentials.selectors.postLoginMarker,
-    signal,
+    check.page,
+    check.credentials.selectors.postLoginMarker,
+    check.signal,
   );
   if (!postLoginVisible) {
     return {
@@ -173,51 +196,48 @@ async function extractOriginSession(
 }
 
 async function runPageLoginFlow(
-  context: BrowserSession,
-  page: BrowserSessionHost,
-  credentials: LoginCredentials,
-  guard: BrowserOriginGuard,
-  timeoutMilliseconds: number,
-  signal: AbortSignal,
+  flow: PageLoginFlowRequest,
 ): Promise<BrowserLoginOutcome> {
-  const deadline = Date.now() + timeoutMilliseconds;
-  const allowedOrigin = credentials.portalOrigin.value;
-  const loginUrl = `${allowedOrigin}${credentials.loginPath.value}`;
-  await page.goto(loginUrl, {
+  const timeoutMilliseconds = flow.timeout.value;
+  const deadline = flow.now() + timeoutMilliseconds;
+  const allowedOrigin = flow.credentials.portalOrigin.value;
+  const loginUrl = `${allowedOrigin}${flow.credentials.loginPath.value}`;
+  await flow.page.goto(loginUrl, {
     waitUntil: "domcontentloaded",
     timeout: timeoutMilliseconds,
   });
 
-  const lookup = await readBrowserLoginLocators(
-    page,
-    credentials,
-    guard,
+  const lookup = await readBrowserLoginLocators({
+    page: flow.page,
+    credentials: flow.credentials,
+    guard: flow.guard,
     deadline,
-    timeoutMilliseconds,
-    signal,
-  );
+    timeout: flow.timeout,
+    now: flow.now,
+    signal: flow.signal,
+  });
   if (!lookup.ok) return lookup.refusal;
   const formLocators = lookup.locators;
 
-  if (signal.aborted) {
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted before credential fill.",
     };
   }
-  await formLocators.username.fill(credentials.username, {
+  await formLocators.username.fill(flow.credentials.username, {
     timeout: timeoutMilliseconds,
   });
-  if (signal.aborted) {
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted before password fill.",
     };
   }
-  await formLocators.password.fill(credentials.password.reveal(), {
+  await formLocators.password.fill(flow.credentials.password.reveal(), {
     timeout: timeoutMilliseconds,
   });
-  if (signal.aborted) {
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted before login submission.",
@@ -225,25 +245,25 @@ async function runPageLoginFlow(
   }
 
   await formLocators.submit.click({ timeout: timeoutMilliseconds });
-  if (signal.aborted) {
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted after login submission.",
     };
   }
-  await page
+  await flow.page
     .waitForLoadState("networkidle", { timeout: timeoutMilliseconds })
     .catch(() => undefined);
-  if (signal.aborted) {
+  if (flow.signal.aborted) {
     return {
       kind: "timeout",
       detail: "Login aborted while waiting for login response.",
     };
   }
 
-  const failure = await inspectPostLoginPage(page, credentials, guard, signal);
+  const failure = await inspectPostLoginPage(flow);
   if (failure !== null) return failure;
-  return await extractOriginSession(context, credentials);
+  return await extractOriginSession(flow.context, flow.credentials);
 }
 
 function classifyBrowserError(
@@ -342,14 +362,15 @@ export async function runPlaywrightLogin(
       request.credentials.portalOrigin.value,
       guard,
     );
-    return await runPageLoginFlow(
+    return await runPageLoginFlow({
       context,
       page,
-      request.credentials,
+      credentials: request.credentials,
       guard,
-      request.timeoutMilliseconds.value,
-      request.signal,
-    );
+      timeout: request.timeoutMilliseconds,
+      now: request.now ?? Date.now,
+      signal: request.signal,
+    });
   } catch (error) {
     return classifyBrowserError(error, request.signal, secrets);
   } finally {
