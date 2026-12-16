@@ -163,9 +163,13 @@ describe("Root login config and executable custody guards", () => {
       "./relative",
       `${etcRoot}/a/../b`,
       `${etcRoot}/compass\n`,
+      `${etcRoot}/com\u0001pass`,
+      `${etcRoot}/com\u007fpass`,
+      `${etcRoot}/compass `,
       "/",
       `${etcRoot}/compass/`,
       `${etcRoot}/\uD800`,
+      `${etcRoot}/com\ud800pass`,
     ];
     for (const rawDir of invalidValues) {
       expect(

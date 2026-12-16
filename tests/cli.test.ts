@@ -209,9 +209,9 @@ test("real helper CLI refuses unprivileged COMPASS_LOGIN_CONFIG_DIR containing l
       code: null,
     });
     if ((process.getuid ? process.getuid() : 0) !== 0) {
-      expect(String(readRuleEntry(parsedStderr, "repair"))).toContain(
-        "Root-chain ancestor directory",
-      );
+      const repair = String(readRuleEntry(parsedStderr, "repair"));
+      expect(repair).toContain("Root-chain ancestor directory");
+      expect(repair).toContain(unprivilegedDir);
     }
   } finally {
     rmSync(unprivilegedDir, { recursive: true, force: true });
