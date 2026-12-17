@@ -21,6 +21,7 @@ import {
   listEntriesInOrder,
   parseJsonValue,
 } from "./recorded-hits-json.ts";
+import { type EntryRefusal, refusalOf, runEntry } from "./refusal-entry.ts";
 
 type Options = {
   readonly base: string;
@@ -395,6 +396,13 @@ function parseArguments(
   };
 }
 
+const healthSizesRefusal: EntryRefusal = {
+  check: "check-recorded-health-sizes",
+  repair:
+    "resolve the git or file error the message names, then run bun run check:recorded-health-sizes -- --base <revision> again from the repository root.",
+  exitCode: 2,
+};
+
 function main(args: readonly string[], defaultRoot: string): number {
   const options = parseArguments(args, defaultRoot);
   if (options === undefined) {
@@ -416,13 +424,12 @@ function main(args: readonly string[], defaultRoot: string): number {
     process.stderr.write(`${refusals.join("\n")}\n`);
     return 1;
   } catch (error) {
-    process.stderr.write(
-      `check-recorded-health-sizes: ${error instanceof Error ? error.message : String(error)}\n`,
-    );
+    process.stderr.write(`${refusalOf(error, healthSizesRefusal)}\n`);
     return 2;
   }
 }
 
-if (import.meta.main) {
-  process.exitCode = main(process.argv.slice(2), process.cwd());
-}
+if (import.meta.main)
+  await runEntry(healthSizesRefusal, () =>
+    main(process.argv.slice(2), process.cwd()),
+  );

@@ -15,22 +15,12 @@ import {
   hasZeroOtherIssues,
 } from "./fallow-audit-report.ts";
 import { type MovedEntries, readMovedEntries } from "./fallow-entry-moves.ts";
-import { runFallowProcess } from "./fallow-process.ts";
-
-const repositoryLocation = new Set(
-  "GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_SUPER_PREFIX GIT_QUARANTINE_PATH".split(
-    " ",
-  ),
-);
-type Env = Readonly<Record<string, string | undefined>>;
-
-function withoutRepositoryLocation(
-  env: Env,
-): Record<string, string | undefined> {
-  return Object.fromEntries(
-    Object.entries(env).filter(([name]) => !repositoryLocation.has(name)),
-  );
-}
+import {
+  type Env,
+  runFallowProcess,
+  withoutRepositoryLocation,
+} from "./fallow-process.ts";
+import { type EntryRefusal, refusalOf, runEntry } from "./refusal-entry.ts";
 
 const check = "quality:fallow:gate";
 const remoteMain = "origin/main";
@@ -102,6 +92,12 @@ function hasHeadCommit(root: string, env: Env = process.env): boolean {
       .code === 0
   );
 }
+
+const fallowGateRefusal: EntryRefusal = {
+  check,
+  repair: `resolve the git or Fallow error the message names, then run bun run ${check} again from the repository root.`,
+  exitCode: 2,
+};
 
 function failure(reason: string, repair: string): Error {
   return new Error(`${check}: ${reason} Repair: ${repair}`);
@@ -487,14 +483,15 @@ export async function runFallowGate(
     const allowed = allowedPatterns(tree, audit.base, "HEAD", env, true);
     return acceptAllowedFindings(result, allowed);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return { stdout: "", stderr: `${reason}\n`, code: 2 };
+    const stderr = `${refusalOf(error, fallowGateRefusal)}\n`;
+    return { stdout: "", stderr, code: 2 };
   }
 }
 
-if (import.meta.main) {
-  const result = await runFallowGate(process.argv.slice(2), process.cwd());
-  process.stdout.write(result.stdout);
-  process.stderr.write(result.stderr);
-  process.exitCode = result.code;
-}
+if (import.meta.main)
+  await runEntry(fallowGateRefusal, async () => {
+    const result = await runFallowGate(process.argv.slice(2), process.cwd());
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    return result.code;
+  });

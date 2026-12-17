@@ -1,4 +1,8 @@
-import { gitEnvironment } from "../../scripts/git-environment.ts";
+import { readFileSync } from "node:fs";
+import {
+  gitEnvironment,
+  stagedEnvironment,
+} from "../../scripts/git-environment.ts";
 
 const testPathRules = {
   folders: ["tests", "test", "__tests__", "fixtures", "test-support"],
@@ -56,10 +60,20 @@ export function formatLabelRefusal(refusal: LabelRefusal): string {
   return `${refusal.short} "${refusal.subject}" is labelled \`${refusal.label}\` but changes non-test paths: ${refusal.nonTestPaths.join(", ")}.`;
 }
 
-function git(root: string, args: readonly string[]): string {
+const rangeGitRepair =
+  "fetch the base with full history (for example git fetch origin main), then run the commit label gate again";
+
+function git(
+  root: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = gitEnvironment(
+    process.env,
+  ),
+  repair: string = rangeGitRepair,
+): string {
   const ran = Bun.spawnSync(["git", ...args], {
     cwd: root,
-    env: gitEnvironment(process.env),
+    env,
     stdout: "pipe",
     stderr: "pipe",
     timeout: 30_000,
@@ -67,7 +81,7 @@ function git(root: string, args: readonly string[]): string {
   });
   if (ran.exitCode !== 0)
     throw new Error(
-      `git ${args.join(" ")} exited ${String(ran.exitCode)}: ${ran.stderr.toString().trim()}. Repair: fetch the base with full history (for example git fetch origin main), then run the commit label gate again.`,
+      `git ${args.join(" ")} exited ${String(ran.exitCode)}: ${ran.stderr.toString().trim()}. Repair: ${repair}.`,
     );
   return ran.stdout.toString();
 }
@@ -143,4 +157,70 @@ export function pullRequestTitleRefusals(options: {
       paths,
     },
   ]);
+}
+
+export const stagedRepairs = {
+  label: `${labelRepair} (at commit time, reword the subject with git commit -m, or unstage the non-test paths with git restore --staged and commit them on their own)`,
+  read: "run git commit from inside the repository so Git hands the commit-msg hook its own message file and index, then commit again",
+} as const;
+
+function messageSubject(message: string): string {
+  return (
+    message
+      .split(/\r?\n/)
+      .find((line) => line.trim() !== "" && !line.startsWith("#"))
+      ?.trim() ?? ""
+  );
+}
+
+function stagedPaths(
+  root: string,
+  env: Readonly<Record<string, string | undefined>>,
+): readonly string[] {
+  return git(
+    root,
+    ["diff", "--cached", "--no-renames", "--name-only", "-z"],
+    stagedEnvironment(root, env),
+    stagedRepairs.read,
+  )
+    .split("\0")
+    .filter((path) => path !== "");
+}
+
+export function stagedLabelRefusals(
+  root: string,
+  messageFile: string,
+  env: Readonly<Record<string, string | undefined>>,
+):
+  | { readonly ok: true; readonly refusals: readonly LabelRefusal[] }
+  | { readonly ok: false; readonly reason: string } {
+  let message;
+  try {
+    message = readFileSync(messageFile, "utf8");
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      reason: `The commit message file ${messageFile} could not be read (${cause}). Repair: ${stagedRepairs.read}.`,
+    };
+  }
+  try {
+    const paths = stagedPaths(root, env);
+    return {
+      ok: true,
+      refusals: labelRefusals([
+        {
+          sha: "",
+          short: "this commit",
+          subject: messageSubject(message),
+          paths,
+        },
+      ]),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
 }

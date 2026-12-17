@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runEntry } from "./refusal-entry.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -273,11 +274,19 @@ export function runTestOnlyExportsCheck(
     : { stderr: `${lines.join("\n")}\n`, code: 1 };
 }
 
-if (import.meta.main) {
-  const { stderr, code } = runTestOnlyExportsCheck(
-    process.argv.slice(2),
-    process.cwd(),
+if (import.meta.main)
+  await runEntry(
+    {
+      check,
+      repair: `resolve the Fallow or file error the message names, then run bun run ${check} again from the repository root.`,
+      exitCode: 2,
+    },
+    () => {
+      const { stderr, code } = runTestOnlyExportsCheck(
+        process.argv.slice(2),
+        process.cwd(),
+      );
+      process.stderr.write(stderr);
+      return code;
+    },
   );
-  process.stderr.write(stderr);
-  process.exitCode = code;
-}

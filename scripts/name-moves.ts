@@ -1,4 +1,5 @@
 import { relative, resolve } from "node:path";
+import { type ContentPath, matchesSurface } from "./surface-match.ts";
 
 export type PathItem = {
   readonly path: string;
@@ -72,16 +73,10 @@ export function newPathItems(
   added: readonly string[],
   renames: readonly RenamePair[],
   earlier: ReadonlySet<string>,
-): { allNew: PathItem[]; unkeptNew: PathItem[] } {
-  const kept = keptByRenames(renames);
-  const allNew = itemsFromFiles([
-    ...added,
-    ...renames.map(({ to }) => to),
-  ]).filter(({ path }) => !earlier.has(path));
-  return {
-    allNew,
-    unkeptNew: allNew.filter(({ path }) => !kept.has(path)),
-  };
+): PathItem[] {
+  return itemsFromFiles([...added, ...renames.map(({ to }) => to)]).filter(
+    ({ path }) => !earlier.has(path),
+  );
 }
 
 function pathInside(tree: string, absolute: string): string | undefined {
@@ -89,15 +84,15 @@ function pathInside(tree: string, absolute: string): string | undefined {
   return /^(?:\.\.(?:\/|$)|\/|$)/.test(path) ? undefined : path;
 }
 
-export function keptMoveTargets(
+export function patchMoves(
   tool: unknown,
   input: ReadonlyMap<string, unknown>,
   from: string,
   tree: string,
-): Set<string> {
-  if (tool !== "apply_patch") return new Set();
+): RenamePair[] {
+  if (tool !== "apply_patch") return [];
   const patch = input.get("command");
-  if (typeof patch !== "string") return new Set();
+  if (typeof patch !== "string") return [];
   const moves: RenamePair[] = [];
   let updated: string | undefined;
   for (const line of patch.split("\n")) {
@@ -117,5 +112,41 @@ export function keptMoveTargets(
     }
     if (line.startsWith("*** ")) updated = undefined;
   }
-  return keptByRenames(moves);
+  return moves;
+}
+
+function foldersAbove(path: string): string[] {
+  const parts = path.split("/");
+  return parts.slice(1).map((_, end) => parts.slice(0, end + 1).join("/"));
+}
+
+function withoutContentNames(
+  paths: readonly string[],
+  contentPaths: readonly ContentPath[],
+): string[] {
+  if (contentPaths.length === 0) return [...paths];
+  const folders = new Set(paths.flatMap(foldersAbove));
+  const skipped = new Set(
+    paths
+      .filter(
+        (path) => !folders.has(path) && matchesSurface(path, contentPaths),
+      )
+      .flatMap((path) => [path, ...foldersAbove(path)]),
+  );
+  return paths.filter((path) => !skipped.has(path));
+}
+
+export function judgedNames(
+  paths: readonly string[],
+  contentPaths: readonly ContentPath[],
+  renamed: ReadonlySet<string>,
+): string[] {
+  const judged = withoutContentNames(paths, contentPaths);
+  const roots = new Set(contentPaths.map((pattern) => pattern.split("/")[0]));
+  const above = judged.flatMap((path) =>
+    roots.has(path.split("/")[0]) ? foldersAbove(path) : [],
+  );
+  return [...new Set([...judged, ...above])].filter(
+    (path) => !renamed.has(path),
+  );
 }

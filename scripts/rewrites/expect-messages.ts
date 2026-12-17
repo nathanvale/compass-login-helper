@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
+import { type EntryRefusal, refusalOf, runEntry } from "../refusal-entry.ts";
 
 export interface ExpectMessageRewrite {
   readonly file: string;
@@ -299,6 +300,13 @@ export function planExpectMessages(
 const plural = (count: number, word: string) =>
   `${String(count)} ${word}${count === 1 ? "" : "s"}`;
 
+const expectMessagesRefusal: EntryRefusal = {
+  check: "lint:expect-messages",
+  repair:
+    "pass test folders or files that exist and that TypeScript can read, then run bun run lint:expect-messages <folders> again from the repository root.",
+  exitCode: 2,
+};
+
 export function rewriteExpectMessages(
   argv: readonly string[],
   root: string,
@@ -312,14 +320,18 @@ export function rewriteExpectMessages(
     const stderr = `Rewrote ${plural(plan.rewritten.length, "expect")} in ${plural(plan.texts.size, "file")}; ${String(plan.leftovers.length)} left for a person to fix.\n`;
     return { stdout, stderr, code: plan.leftovers.length > 0 ? 1 : 0 };
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return { stdout: "", stderr: `${reason}\n`, code: 2 };
+    return {
+      stdout: "",
+      stderr: `${refusalOf(error, expectMessagesRefusal)}\n`,
+      code: 2,
+    };
   }
 }
 
-if (import.meta.main) {
-  const result = rewriteExpectMessages(process.argv.slice(2), process.cwd());
-  process.stdout.write(result.stdout);
-  process.stderr.write(result.stderr);
-  process.exitCode = result.code;
-}
+if (import.meta.main)
+  await runEntry(expectMessagesRefusal, () => {
+    const result = rewriteExpectMessages(process.argv.slice(2), process.cwd());
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    return result.code;
+  });

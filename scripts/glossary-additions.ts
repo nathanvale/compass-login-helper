@@ -12,6 +12,7 @@ import {
   publicDeclarationsAtCommit,
 } from "./public-declarations.ts";
 import {
+  contentPathList,
   publicSurfaceFile,
   readPublicSurface,
   recordedListSelection,
@@ -261,6 +262,7 @@ function baseDeclarationAdmitter(root: string, base: string): BaseAdmitter {
 }
 
 const recordedLists: readonly RecordedList[] = [
+  contentPathList,
   {
     file: recordedHitsFile,
     movedFrom: "tests/template/names-check/recorded-hits.json",

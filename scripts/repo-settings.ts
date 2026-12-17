@@ -22,6 +22,7 @@ import {
   formatRepairCommand,
   type RepairTargetFlags,
 } from "./repository-settings/settings-refusal.ts";
+import { runEntry } from "./refusal-entry.ts";
 
 const generatedApplyCommand = "bun run repo-settings --apply";
 const defaultApplyCommand = "bun run repo-settings apply";
@@ -307,6 +308,12 @@ export async function runRepositorySettings(
   return planned.plan.differences.length === 0 ? 0 : 1;
 }
 
-if (import.meta.main) {
-  process.exitCode = await runRepositorySettings();
-}
+if (import.meta.main)
+  await runEntry(
+    {
+      check: "repo-settings",
+      repair:
+        "run bun run repo-settings again from the repository root; if the GitHub CLI failed, run gh auth status and repair what it names first.",
+    },
+    () => runRepositorySettings(),
+  );

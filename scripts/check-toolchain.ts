@@ -37,6 +37,7 @@ import {
   loadWorkflowFiles,
   type WorkflowFile,
 } from "./toolchain-workflows.ts";
+import { runEntry } from "./refusal-entry.ts";
 
 export {
   type BunSupportFloor,
@@ -484,4 +485,12 @@ async function main(root: string): Promise<number> {
   return findings.some((finding) => finding.severity === "FAIL") ? 1 : 0;
 }
 
-if (import.meta.main) process.exitCode = await main(process.cwd());
+if (import.meta.main)
+  await runEntry(
+    {
+      check: "check:toolchain",
+      repair:
+        "run mise install and then bun install from the repository root, then run bun run check:toolchain again.",
+    },
+    () => main(process.cwd()),
+  );

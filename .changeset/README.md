@@ -5,7 +5,7 @@ A branch that changes `package.json` or any file under `src/` needs a changeset 
 To gate more of this repository's own paths, list them as glob patterns in `package.json`: `"changesets": { "gatedPaths": ["skills/**"] }`. The check adds them to its own list.
 
 - Add one: `bun run --bun changeset add --minor compass-login-helper -m "<past-tense summary>"`, then `git add .changeset`.
-- No consumer effect: `bun run --bun changeset add --empty`, then `git add .changeset`.
+- An empty changeset (`bun run --bun changeset add --empty`) passes only when every gated path the branch changes is a `package.json`, as on a version pull request. A change under `src/` or to a listed path needs a changeset that names the package and its version level.
 - A `major` changeset needs a later line that begins `Action:` and tells the reader what to do.
 - A `template upgrade` pull request that changes a gated path gets its changeset from `upgrade apply` (`.changeset/template-upgrade-<target7>.md`): a patch for each changed package, or an empty changeset when only the root `package.json` of a Workspace repository changed.
 

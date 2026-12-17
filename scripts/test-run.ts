@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import * as junit from "../tests/support/test-run-report.ts";
+import { runEntry } from "./refusal-entry.ts";
 const { hostedCheckReportArgs, outfileOf, testTimeoutArgs } = junit;
 export const { hostedCheckTestResultsFolder } = junit;
 export { hostedCheckReportArgs };
@@ -455,19 +456,29 @@ export async function runTests(
   return testRunResult(code, child.signalCode, problems.length);
 }
 
-if (import.meta.main) {
-  const rawArgs = process.argv.slice(2);
+async function runTestEntry(rawArgs: readonly string[]): Promise<number> {
+  const cwd = process.cwd();
   const args = [
     ...rawArgs,
-    ...hostedCheckReportArgs(process.env, process.cwd(), rawArgs),
+    ...hostedCheckReportArgs(process.env, cwd, rawArgs),
   ];
   const result = await runTests(args, {
-    cwd: process.cwd(),
+    cwd,
     env: process.env,
     leftoverFolders: leftoverFolders(process.env),
     strict: process.env.CI === "true",
     report: (line) => process.stderr.write(`${line}\n`),
   });
   if (result.signalCode !== null) process.kill(process.pid, result.signalCode);
-  process.exitCode = result.exitCode;
+  return result.exitCode;
 }
+
+if (import.meta.main)
+  await runEntry(
+    {
+      check: "test-run",
+      repair:
+        "run bun run test again from the repository root; if the same error returns, run bun run check:toolchain and apply the repair it names.",
+    },
+    () => runTestEntry(process.argv.slice(2)),
+  );

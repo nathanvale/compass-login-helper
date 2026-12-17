@@ -1,11 +1,20 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { markedBlockOf, markedBlockProblems } from "./marked-block.ts";
+import { runEntry } from "./refusal-entry.ts";
 
 export const standardsBlockName = "agent-repo-template-coding-standards";
 export const checkRoutesBlockName = "agent-repo-template-check-routes";
 export const namingRoutesBlockName = "agent-repo-template-naming-routes";
 export const upgradeRoutesBlockName = "agent-repo-template-upgrade-routes";
+export const agentSkillsBlockName = "agent-repo-template-agent-skills";
+export const pullRequestsBlockName = "agent-repo-template-pull-requests";
+export const pullRequestRulesBlockName =
+  "agent-repo-template-pull-request-rules";
+export const issueTrackerBlockName = "agent-repo-template-issue-tracker";
+export const supportTrackerBlockName = "agent-repo-template-support-tracker";
+export const triageLabelsBlockName = "agent-repo-template-triage-labels";
+export const domainDocsBlockName = "agent-repo-template-domain-docs";
 const templateFile = ".template.json";
 
 type RecordedBlock = {
@@ -13,6 +22,34 @@ type RecordedBlock = {
   readonly block: string;
   readonly field: string;
 };
+
+export const agentDocBlocks = [
+  {
+    file: "docs/agents/issue-tracker.md",
+    block: issueTrackerBlockName,
+    field: "issueTrackerBlockSha256",
+  },
+  {
+    file: "docs/agents/support-tracker.md",
+    block: supportTrackerBlockName,
+    field: "supportTrackerBlockSha256",
+  },
+  {
+    file: "docs/agents/triage-labels.md",
+    block: triageLabelsBlockName,
+    field: "triageLabelsBlockSha256",
+  },
+  {
+    file: "docs/agents/domain.md",
+    block: domainDocsBlockName,
+    field: "domainDocsBlockSha256",
+  },
+  {
+    file: "docs/agents/pull-requests.md",
+    block: pullRequestRulesBlockName,
+    field: "pullRequestRulesBlockSha256",
+  },
+] as const satisfies readonly RecordedBlock[];
 
 const recordedBlocks: readonly RecordedBlock[] = [
   {
@@ -35,6 +72,17 @@ const recordedBlocks: readonly RecordedBlock[] = [
     block: upgradeRoutesBlockName,
     field: "upgradeRoutesBlockSha256",
   },
+  {
+    file: "AGENTS.md",
+    block: agentSkillsBlockName,
+    field: "agentSkillsBlockSha256",
+  },
+  {
+    file: "AGENTS.md",
+    block: pullRequestsBlockName,
+    field: "pullRequestsBlockSha256",
+  },
+  ...agentDocBlocks,
 ];
 
 function recordedSha256(root: string, field: string): string {
@@ -99,14 +147,17 @@ function recordedBlockProblems(root: string): string[] {
   });
 }
 
-if (import.meta.main) {
-  try {
-    const problems = recordedBlockProblems(join(import.meta.dir, ".."));
-    process.stderr.write(problems.map((problem) => `${problem}\n`).join(""));
-    process.exitCode = problems.length > 0 ? 1 : 0;
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`${reason}\n`);
-    process.exitCode = 2;
-  }
-}
+if (import.meta.main)
+  await runEntry(
+    {
+      check: "check:standards-block",
+      repair:
+        "run it from a repository that holds package.json, .template.json, CODING_STANDARDS.md, AGENTS.md and the docs/agents/ pages it checks; restore a missing or unreadable one from the Template upgrade, then run bun run check:standards-block again.",
+      exitCode: 2,
+    },
+    () => {
+      const problems = recordedBlockProblems(join(import.meta.dir, ".."));
+      process.stderr.write(problems.map((problem) => `${problem}\n`).join(""));
+      return problems.length > 0 ? 1 : 0;
+    },
+  );

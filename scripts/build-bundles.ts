@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { kernelPinRefusalText, resolveKernelPin } from "./kernel-pin.ts";
+import { type EntryRefusal, refusalOf, runEntry } from "./refusal-entry.ts";
 
 type Bundle = {
   readonly output: string;
@@ -268,6 +269,13 @@ async function buildBundles(root: string, check: boolean): Promise<string> {
   return `Built ${count}; rewrote ${changed.length === 0 ? "none" : changed.join(", ")}.`;
 }
 
+const bundlesRefusal: EntryRefusal = {
+  check: "build-bundles",
+  repair:
+    "resolve the file or kernel error the message names, then run bun run build:bundles again from the repository root.",
+  exitCode: 2,
+};
+
 async function main(args: readonly string[], root: string): Promise<number> {
   const check = args.length === 1 && args[0] === "--check";
   if (args.length > 0 && !check) {
@@ -284,12 +292,12 @@ async function main(args: readonly string[], root: string): Promise<number> {
       );
       return 1;
     }
-    process.stderr.write(
-      `build-bundles: ${error instanceof Error ? error.message : String(error)}\n`,
-    );
+    process.stderr.write(`${refusalOf(error, bundlesRefusal)}\n`);
     return 2;
   }
 }
 
 if (import.meta.main)
-  process.exitCode = await main(process.argv.slice(2), process.cwd());
+  await runEntry(bundlesRefusal, () =>
+    main(process.argv.slice(2), process.cwd()),
+  );

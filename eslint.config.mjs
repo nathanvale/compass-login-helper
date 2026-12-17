@@ -4,6 +4,7 @@ import { kernelLint } from "agent-cli-kernel/lint";
 import kernelRules from "agent-cli-kernel/lint-rules";
 import tseslint from "typescript-eslint";
 import antiSlop from "./config/anti-slop-rules.mjs";
+import entryRules, { signalEntries } from "./config/entry-rules.mjs";
 import kernelTestRules from "./config/kernel-test-rules.mjs";
 import payloadRules from "./config/payload-rules.mjs";
 import platformRules from "./config/platform-rules.mjs";
@@ -36,6 +37,7 @@ const repository = {
     ...payloadRules.rules,
     ...processRunnerOnlyRules.rules,
     ...gitEnvironmentRules.rules,
+    ...entryRules.rules,
     ...kernelRules.rules,
   },
 };
@@ -193,6 +195,20 @@ export default tseslint.config(
     ],
     plugins: { repository },
     rules: { "repository/git-spawn-environment": "error" },
+  },
+  {
+    files: ["src/**/*.ts", "scripts/**/*.ts"],
+    ignores: signalEntries.map(({ path }) => path),
+    plugins: { repository },
+    rules: { "repository/entry-names-repair": "error" },
+  },
+  {
+    files: [
+      "src/**/*.{ts,mts,cts,tsx,js,mjs,cjs,jsx}",
+      "scripts/**/*.{ts,mts,cts,tsx,js,mjs,cjs,jsx}",
+    ],
+    plugins: { repository },
+    rules: { "repository/git-spawn-safety": "error" },
   },
   {
     files: ["**/*.{mts,cts,tsx,jsx}"],

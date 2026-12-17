@@ -51,19 +51,9 @@ The template's `docs/template-upgrade.md` is the guide. A Template upgrade does 
 
 ## Check routes
 
-- Types only: `bun check --no-script` (Bun's own type checker, agent-friendly output; without the flag Bun runs this repository's check script instead).
-- Edit-time type errors for one file, before saving: TypeScript's language server, `tsc --lsp --stdio`, with pull diagnostics (`textDocument/diagnostic`); your harness's setup starts it; the template does not. Fallback: `bun check --no-script` or `bun run check`.
-- What will my change rerun, with reasons, without running it: `bunx turbo query affected --tasks build test --exit-code`. Exit 1 means affected tasks were found, 0 means none, and 2 means an error.
-- Where the packages and their tasks are: `bunx turbo ls --output=json`.
-- Run only what my change affects: `bunx turbo run build test --affected`.
-- Test output: passing test bodies print nothing, not even their `console.log` (hooks still print); coverage goes to `.coverage/lcov.info`; the Hosted check uploads the JUnit report as `test-results` (`gh run download <run> -n test-results`).
 - Apply safe lint fixes: `bunx eslint . --fix --fix-type layout,suggestion` (never `problem` fixes); preview with `--fix-dry-run -f json`.
-- Did my change add code problems, weaken a test or add a suppression? `bunx fallow audit --format json --quiet --explain` (changed files only; `bun run check` runs the same audit against the merge base with `origin/main`, and the commit hook runs it on the staged tree).
 - Before adding a file: `bunx fallow guard --format json --quiet <path>` names the architecture zone and rules that apply to it.
 - Opening a pull request: run `bunx fallow decision-surface --base origin/main --format json --quiet` and write its questions in the Decision section of the body, headed "Decisions in this change".
-- Fallow recorded hits live in `recorded-hits/`. `bun run check` fails when a fixed finding keeps its entry (repair: `bunx fallow baselines prune`), and the Hosted check fails a pull request that adds one.
-- Why a package is installed: `bun why <package>`.
-- Urgent patch inside the 3-day wait: `bun update <package> --minimum-release-age-excludes=<package>` (a plain `bun install` keeps the version `bun.lock` already records).
 
 <!-- END:agent-repo-template-check-routes -->
 
@@ -93,3 +83,32 @@ Lint refuses a comment in code, so say it in a name, a type or a test title.
 A comment that opens with `Platform:` or `Interface:` makes a claim that a reviewer checks. It is not a way to keep a comment.
 
 The lint rule files in config/ are the template's. Change a lint rule in the template, not here.
+
+<!-- BEGIN:agent-repo-template-agent-skills -->
+
+## Agent skills
+
+### Issue tracker
+
+Issues, specs, tickets and labels live in GitHub Issues on this repository. See [issue-tracker.md](docs/agents/issue-tracker.md).
+
+- Wayfinder map, frontier or claim: see [Wayfinding operations](docs/agents/issue-tracker.md#wayfinding-operations).
+- Problem found outside your task (defect, weak test, stale doc, missing gate), here or upstream in the kernel or template: see [support-tracker.md](docs/agents/support-tracker.md).
+
+### Triage labels
+
+Each triage role named by a skill uses its own label. See [triage-labels.md](docs/agents/triage-labels.md).
+
+### Domain docs
+
+[GLOSSARY-MAP.md](GLOSSARY-MAP.md) names the glossary that owns each word, starting with `GLOSSARY.md`, and `docs/adr/`, when it exists, holds the decision records. Read them before exploring an area. See [domain.md](docs/agents/domain.md).
+
+<!-- END:agent-repo-template-agent-skills -->
+
+<!-- BEGIN:agent-repo-template-pull-requests -->
+
+## Pull requests
+
+- For opening, reviewing, or merging a pull request, follow the [pull request workflow](docs/agents/pull-requests.md).
+
+<!-- END:agent-repo-template-pull-requests -->
