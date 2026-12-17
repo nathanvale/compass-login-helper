@@ -12,7 +12,7 @@ import {
   readRepositoryGlossary,
   readStagedGlossary,
 } from "./repository-glossary.ts";
-import { keptMoveTargets } from "./name-moves.ts";
+import { patchMoves, type RenamePair } from "./name-moves.ts";
 import {
   againstNameWordProblems,
   givenNameWordProblems,
@@ -26,11 +26,20 @@ import {
   repositoryWorkspacePackages,
   workspacePackageProblems,
 } from "./public-surface.ts";
+import { type EntryRefusal, refusalOf, runEntry } from "./refusal-entry.ts";
 
 const usage =
   "Usage: bun run check:names <path> [path ...] | --staged | --tool-call | --against <revision>";
 
 class UsageError extends Error {}
+
+const namesRefusal: EntryRefusal = {
+  check: "check:names",
+  repair:
+    "correct what the message names, then run bun run check:names again from the repository root.",
+  exitCode: 2,
+  causeWithRepair: "as-is",
+};
 
 export type Environment = {
   readonly root: string;
@@ -52,7 +61,7 @@ function problemsGiven(
   staged = false,
 ): string[] {
   return newNameProblems(
-    repositoryNamePaths(root, staged, names),
+    names,
     staged ? readStagedGlossary(root) : readRepositoryGlossary(root),
     readRecordedHits(textOf(recordedHitsFile)),
   );
@@ -138,13 +147,13 @@ function placementProblems(
 async function problemsIn(
   tree: string,
   names: readonly string[],
-  keptPaths?: ReadonlySet<string>,
+  moves?: readonly RenamePair[],
 ): Promise<string[]> {
   return [
     ...problemsGiven(
       tree,
       (path) => readFileSync(join(tree, path), "utf8"),
-      names,
+      repositoryNamePaths(tree, false, names),
     ),
     ...placementProblems(tree, names),
     ...workspacePackageProblems(tree, false),
@@ -153,7 +162,7 @@ async function problemsIn(
       false,
       names.filter((path) => existsSync(join(tree, path))),
     )),
-    ...(await givenNameWordProblems(tree, names, keptPaths)),
+    ...(await givenNameWordProblems(tree, names, moves)),
   ];
 }
 
@@ -214,7 +223,7 @@ function sameTree(one: string, other: string): boolean {
 async function problemsCreating(
   root: string,
   file: string,
-  keptIn?: (tree: string) => ReadonlySet<string>,
+  movesIn?: (tree: string) => readonly RenamePair[],
 ): Promise<string[]> {
   const tree = owningTree(file);
   const own =
@@ -231,7 +240,7 @@ async function problemsCreating(
     namesOnPaths([relative(tree, file)]).filter(
       (name) => !existsSync(join(tree, name)),
     ),
-    keptIn?.(tree),
+    movesIn?.(tree),
   );
 }
 
@@ -285,10 +294,10 @@ async function toolCallProblems(
     typeof cwd === "string" ? resolve(fallbackCwd, cwd) : fallbackCwd;
   const tool = call.get("tool_name");
   const input = ownFields(call.get("tool_input"));
-  const keptIn = (tree: string) => keptMoveTargets(tool, input, from, tree);
+  const movesIn = (tree: string) => patchMoves(tool, input, from, tree);
   const problems = await Promise.all(
     createdPaths(tool, input).map((path) =>
-      problemsCreating(root, resolve(from, path), keptIn),
+      problemsCreating(root, resolve(from, path), movesIn),
     ),
   );
   return problems.flat();
@@ -353,20 +362,23 @@ export async function runNamesCheck(
       code: problems.size > 0 ? 1 : 0,
     };
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
     return {
-      stderr: `${error instanceof UsageError ? `${usage}. ` : ""}${reason}\n`,
+      stderr:
+        error instanceof UsageError
+          ? `${usage}. ${error.message}\n`
+          : `${refusalOf(error, namesRefusal)}\n`,
       code: 2,
     };
   }
 }
 
-if (import.meta.main) {
-  const { stderr, code } = await runNamesCheck(process.argv.slice(2), {
-    root: join(import.meta.dir, ".."),
-    cwd: process.cwd(),
-    stdin: () => Bun.stdin.text(),
+if (import.meta.main)
+  await runEntry(namesRefusal, async () => {
+    const { stderr, code } = await runNamesCheck(process.argv.slice(2), {
+      root: join(import.meta.dir, ".."),
+      cwd: process.cwd(),
+      stdin: () => Bun.stdin.text(),
+    });
+    process.stderr.write(stderr);
+    return code;
   });
-  process.stderr.write(stderr);
-  process.exitCode = code;
-}

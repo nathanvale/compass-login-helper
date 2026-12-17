@@ -1,10 +1,17 @@
 {
   "name": "compass-login-helper",
-  "templateRevision": "9f14b397898fdda494cf5aa84ed25b1cee909435",
+  "templateRevision": "c7d5bd6e7a07f22cf031d542a7dd8a0c93c2d079",
   "templateDirty": false,
   "sourcePacket": "https://github.com/nathanvale/compass-login-helper",
-  "codingStandardsBlockSha256": "167aae06f313f2cf645794044acf171505ea050ec5eda65b05d82a86cf40e10e",
-  "checkRoutesBlockSha256": "9b017dc7369be1d3a52b1b5f9f274291e56a86c21113414e65ca8fc738015a5a",
+  "codingStandardsBlockSha256": "610181b05821eb8fc682996f88046c5a3f10ccac6bc0056608cdf472db31e2b0",
+  "checkRoutesBlockSha256": "b323aa5f2ebc3e32ceae6f2f46c1ab07bba5588942946b2263af60a038bb784c",
   "namingRoutesBlockSha256": "64f897950c4c421cf0aeb17377bb673bc7d42e544256443c0c2d12a1dc124b70",
-  "upgradeRoutesBlockSha256": "6a05c44891c5219b69cd83f726824f7879d8b2dd6f6044061dbc4384ee19ac60"
+  "upgradeRoutesBlockSha256": "6a05c44891c5219b69cd83f726824f7879d8b2dd6f6044061dbc4384ee19ac60",
+  "agentSkillsBlockSha256": "17a55d73ebe3f7eb3c2d459482b972f0d9e51d549e348a95de0276ff58ffff02",
+  "pullRequestsBlockSha256": "628ea1c61bee4a24253395b4a3fb5e848124ce46c80c98816abb048dff59ebf8",
+  "issueTrackerBlockSha256": "cf612d2462b48bb390f819953e15573fa891ba8e42375d65cd36aa38bf848da7",
+  "supportTrackerBlockSha256": "d0c04bcd313476a97c04c00e569c3513d07a517045fcd3420b4d54a9617f280b",
+  "triageLabelsBlockSha256": "5659e6e3aa9072bc3e1beb4203235050228e94d4eed2fe6c0476eb5cedd996dc",
+  "domainDocsBlockSha256": "2946546427d7480de7550202895a6d77825971591db439c3fb82eeab771f4816",
+  "pullRequestRulesBlockSha256": "f23184757c4b682f92d8334fd812c1c6d393a4118de787e792f16ab1bca00b1b"
 }

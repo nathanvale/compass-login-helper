@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { branchChanges } from "./branch-changes.ts";
 import { fullSkillOf, regeneratePointerSkill } from "./pointer-skill.ts";
 import { kernelPinRefusalText, resolveKernelPin } from "./pointer-skill-pin.ts";
+import { entryRefusalOf, runEntry } from "./refusal-entry.ts";
 
 type OwnedEntries = ReadonlyMap<string, string>;
 
@@ -207,11 +208,9 @@ function shown(
   tree: string,
   path: string,
 ): string | undefined {
-  try {
-    return git("show", `${tree}:${path}`);
-  } catch {
-    return undefined;
-  }
+  return git("ls-tree", "-z", tree, "--", path) === ""
+    ? undefined
+    : git("show", `${tree}:${path}`);
 }
 
 function judgeOwnedEdits(input: {
@@ -278,7 +277,7 @@ function editRepair(
   return repairs.join(" Then ");
 }
 
-function checkMain(): void {
+function checkMain(): number {
   const root = process.cwd();
   const base = process.env.BASE ?? "origin/main";
   const rerun = "bun run check:template-owned-paths";
@@ -287,13 +286,11 @@ function checkMain(): void {
     process.stderr.write(
       `${surfaceFile} records no ${ownedField}, so this check cannot tell which files the template owns; it never reads that as "no template-owned files". Repair: run the Template upgrade, which records them, then run ${rerun} again.\n`,
     );
-    process.exitCode = 1;
-    return;
+    return 1;
   }
   if (head.kind === "invalid") {
     process.stderr.write(invalidOwnedLines(surfaceFile, head.entries, rerun));
-    process.exitCode = 1;
-    return;
+    return 1;
   }
   const { mergeBase, changedPaths, git } = branchChanges({
     root,
@@ -309,8 +306,7 @@ function checkMain(): void {
         rerun,
       ),
     );
-    process.exitCode = 1;
-    return;
+    return 1;
   }
   const [newRevision] = stampFiles.flatMap((file) => {
     const revision = revisionOf(workingText(root, file));
@@ -331,12 +327,11 @@ function checkMain(): void {
     isPointerSkill(edit.path, baseText(edit.path)),
   );
   const owned = edits.filter((edit) => !pointers.includes(edit));
-  if (owned.length > 0 && !hatchTaken(root, changedPaths)) {
+  const ownedCode = owned.length > 0 && !hatchTaken(root, changedPaths) ? 1 : 0;
+  if (ownedCode !== 0)
     process.stderr.write(
       `${owned.map(editLine).join("\n")}\nRepair: ${editRepair(owned, base, newRevision)} If the edit cannot wait, add a line "${hatchForm}" to this pull request's changeset (bun run --bun changeset add). Then run ${rerun} again.\n`,
     );
-    process.exitCode = 1;
-  }
   const pin = kernelPin(root);
   const refused =
     pin.kind === "read"
@@ -348,13 +343,15 @@ function checkMain(): void {
           fullSkillText: (fullSkill) => installedText(root, fullSkill),
         })
       : pointers.map((edit) => ({ path: edit.path, regenerated: "" }));
-  if (pin.kind === "read" && process.argv.includes(writePointerSkills))
+  if (pin.kind === "read" && process.argv.includes(writePointerSkills)) {
     for (const edit of refused)
       writeFileSync(join(root, edit.path), edit.regenerated);
-  else if (refused.length > 0) {
-    process.stderr.write(pointerLines(refused, base, pin, rerun));
-    process.exitCode = 1;
+    return ownedCode;
   }
+  if (refused.length === 0) return ownedCode;
+  process.stderr.write(pointerLines(refused, base, pin, rerun));
+  return 1;
 }
 
-if (import.meta.main) checkMain();
+if (import.meta.main)
+  await runEntry(entryRefusalOf("check:template-owned-paths"), checkMain);

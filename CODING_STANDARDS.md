@@ -12,7 +12,7 @@ A reviewer loads these standards sources, all inside this repository:
 
 - this file;
 - [GLOSSARY.md](GLOSSARY.md) and every glossary [GLOSSARY-MAP.md](GLOSSARY-MAP.md)
-  links, because names come from the glossary;
+  links;
 - the checks this block lists. Their refusal messages are the standard for
   every mechanical rule.
 
@@ -40,9 +40,7 @@ Look for the setup in its canonical source (the skills repository for lint,
 test and Fallow settings, the kernel for command-line contracts) and copy it,
 adapted to this repository. Write your own only when the source has nothing, and
 say so in the pull request. A copy keeps its source's names, so a later move
-can diff the two. Example: `tests/support/loopback-connect-probe.ts` is kept as
-the source repository wrote it, so generated repositories switch with an import
-change only. See [that file](tests/support/loopback-connect-probe.ts).
+can diff the two.
 
 ### T5
 
@@ -50,17 +48,13 @@ Show that a change works by running the real thing: the command a person runs,
 the Negative control kept as a Planted fault, a repository Bootstrap generated. A stand-in
 that shares only the name, such as a mock of the tool under test or a hand-made
 fixture where a real generated repository is cheap, proves the stand-in. If the
-real run is impossible, say so as a proof gap. Example: the Bootstrap tests
-generate a repository into a temporary folder and run its own commands. See
-[tests/template/bootstrap](tests/template/bootstrap).
+real run is impossible, say so as a proof gap.
 
 ### T6
 
 Anything an agent reads prints failures only, never a success table, with one
 line per finding and a link to the page that explains the rule. Long logs go to
-a file the line names. Success is silence and an exit code. Example: the Names
-check writes one line per problem to standard error and exits 1. See
-[scripts/check-names.ts](scripts/check-names.ts).
+a file the line names. Success is silence and an exit code.
 
 ## Overrides of the smell baseline
 
@@ -72,7 +66,6 @@ Do not report them:
   scripts Bootstrap copies until the Toolkit split.
 - **Speculative Generality.** Workspace-ready checks, such as the
   `packages/<name>/src` refusal, that guard a shape no package has yet.
-- **Recorded hits.** An entry is a known violation kept on purpose. Remove it
-  only by fixing the violation, never as dead data.
+- **Recorded hits.** An entry is a known violation kept on purpose.
 
 <!-- END:agent-repo-template-coding-standards -->

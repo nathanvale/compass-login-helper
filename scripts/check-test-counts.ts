@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { branchChanges, zeroSeparated } from "./branch-changes.ts";
+import { entryRefusalOf, runEntry } from "./refusal-entry.ts";
 import {
   readTestRunReportAt,
   testCountOf,
@@ -176,7 +177,7 @@ function uncountedLine(base: string, path: string): string {
   return `${path} is a test file at main ${base.slice(0, 12)}, but main's test reports hold no count for it. A missing count is never read as zero, so this check cannot tell whether the pull request removed tests from it.`;
 }
 
-if (import.meta.main) {
+function checkTestCounts(): number {
   const root = process.cwd();
   const base = process.env.BASE ?? "origin/main";
   const mainReports = process.env.MAIN_TEST_RESULTS ?? "";
@@ -192,54 +193,52 @@ if (import.meta.main) {
     process.stderr.write(
       `Main's test reports for ${base} are missing: ${main.cause}. A missing count is never read as zero, so this check cannot tell which tests the pull request removed. Repair: rerun the Hosted check on main at ${base} so it uploads its test-results artifact (gh run rerun <run>), then rerun this job; locally, download it with gh run download <run> -n test-results -D <folder> and run MAIN_TEST_RESULTS=<folder> BASE=${base} ${rerun}.\n`,
     );
-    process.exitCode = 1;
-  } else {
-    const head = readReports(root);
-    const { mergeBase, changedPaths, git } = branchChanges({
-      root,
-      base,
-      rerun,
-    });
-    const changes = fileChanges(
-      zeroSeparated(
-        git(
-          "diff",
-          "--name-status",
-          "-z",
-          "--find-renames",
-          "--no-relative",
-          mergeBase,
-        ),
-      ),
-    );
-    const result = judgeTestCounts({
-      main: main.counts,
-      head: head.kind === "read" ? head.counts : new Map(),
-      changes,
-      statements: removalStatements(root, changedPaths),
-    });
-    const unrun = changes.filter(
-      ({ mainPath, headPath }) =>
-        headPath !== undefined && main.counts.has(mainPath),
-    );
-    if (head.kind === "missing" && unrun.length > 0) {
-      process.stderr.write(
-        `This branch changes ${unrun.length} test file(s) (first: ${JSON.stringify(unrun[0]?.headPath)}) but its own test reports are missing: ${head.cause}. Repair: run the tests with their JUnit reports first (CI=true bun run test; a run without CI=true writes none), then run ${rerun} again.\n`,
-      );
-      process.exitCode = 1;
-    } else {
-      if (result.uncounted.length > 0) {
-        process.stderr.write(
-          `${result.uncounted.map((path) => uncountedLine(base, path)).join("\n")}\nRepair: rerun the Hosted check on main at ${base} so its test-results artifact holds every shard's report (gh run rerun <run>), then rerun this job; locally, download it with gh run download <run> -n test-results -D <folder> and run MAIN_TEST_RESULTS=<folder> BASE=${base} ${rerun}.\n`,
-        );
-        process.exitCode = 1;
-      }
-      if (result.dropped.length > 0) {
-        process.stderr.write(
-          `${result.dropped.map((file) => droppedLine(base, file)).join("\n")}\nRepair: restore the removed tests, or state each removal in this pull request's changeset as a line "${statementForm}" (bun run --bun changeset add), then run ${rerun} again.\n`,
-        );
-        process.exitCode = 1;
-      }
-    }
+    return 1;
   }
+  const head = readReports(root);
+  const { mergeBase, changedPaths, git } = branchChanges({
+    root,
+    base,
+    rerun,
+  });
+  const changes = fileChanges(
+    zeroSeparated(
+      git(
+        "diff",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        "--no-relative",
+        mergeBase,
+      ),
+    ),
+  );
+  const result = judgeTestCounts({
+    main: main.counts,
+    head: head.kind === "read" ? head.counts : new Map(),
+    changes,
+    statements: removalStatements(root, changedPaths),
+  });
+  const unrun = changes.filter(
+    ({ mainPath, headPath }) =>
+      headPath !== undefined && main.counts.has(mainPath),
+  );
+  if (head.kind === "missing" && unrun.length > 0) {
+    process.stderr.write(
+      `This branch changes ${unrun.length} test file(s) (first: ${JSON.stringify(unrun[0]?.headPath)}) but its own test reports are missing: ${head.cause}. Repair: run the tests with their JUnit reports first (CI=true bun run test; a run without CI=true writes none), then run ${rerun} again.\n`,
+    );
+    return 1;
+  }
+  if (result.uncounted.length > 0)
+    process.stderr.write(
+      `${result.uncounted.map((path) => uncountedLine(base, path)).join("\n")}\nRepair: rerun the Hosted check on main at ${base} so its test-results artifact holds every shard's report (gh run rerun <run>), then rerun this job; locally, download it with gh run download <run> -n test-results -D <folder> and run MAIN_TEST_RESULTS=<folder> BASE=${base} ${rerun}.\n`,
+    );
+  if (result.dropped.length > 0)
+    process.stderr.write(
+      `${result.dropped.map((file) => droppedLine(base, file)).join("\n")}\nRepair: restore the removed tests, or state each removal in this pull request's changeset as a line "${statementForm}" (bun run --bun changeset add), then run ${rerun} again.\n`,
+    );
+  return result.uncounted.length > 0 || result.dropped.length > 0 ? 1 : 0;
 }
+
+if (import.meta.main)
+  await runEntry(entryRefusalOf("check:test-counts"), checkTestCounts);

@@ -26,10 +26,10 @@ jobs:
     permissions:
       actions: read
       contents: read
-    # The timeout covers the longest measured Wiki Core check job, 9 min 41 s with 8 min 10 s of build and test (December 2026), with room to grow.
+    # The timeout covers the longest measured Wiki Core check job, 14 min 47 s (run 49519619549, 15 December 2026), with room to grow.
     # It sits apart from the lines above so a repository that already raised it to 15 merges this file with no conflict.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:

@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { get_encoding } from "tiktoken";
 import { stagedEnvironment } from "./git-environment.ts";
 import { recordedHitsFile as namesRecordedHitsFile } from "./glossary.ts";
+import { type EntryRefusal, refusalOf, runEntry } from "./refusal-entry.ts";
 
 export const fileSizeLimit = 5_000;
 const limit = fileSizeLimit;
@@ -343,13 +344,11 @@ function scan(files: Files, recordedHits: RecordedHits, staged: boolean) {
   };
 }
 
-function formatCheckError(error: unknown): string {
-  const reason = error instanceof Error ? error.message : String(error);
-  const repair = reason.includes("Repair:")
-    ? ""
-    : " Repair: resolve the Git or filesystem error and run the gate again.";
-  return `${check}: ${reason}${repair}\n`;
-}
+const fileSizeRefusal: EntryRefusal = {
+  check,
+  repair: "resolve the Git or filesystem error and run the gate again.",
+  exitCode: 2,
+};
 
 export function runFileSizeCheck(args: readonly string[], root: string) {
   const [option, ...rest] = args;
@@ -373,7 +372,11 @@ export function runFileSizeCheck(args: readonly string[], root: string) {
     }
     return scan(files, recordedHits, staged);
   } catch (error) {
-    return { stdout: "", stderr: formatCheckError(error), code: 2 };
+    return {
+      stdout: "",
+      stderr: `${refusalOf(error, fileSizeRefusal)}\n`,
+      code: 2,
+    };
   }
 }
 
@@ -453,12 +456,13 @@ export function fileSizeHitsAtCommit(
   return oversized;
 }
 
-if (import.meta.main) {
-  const { stdout, stderr, code } = runFileSizeCheck(
-    process.argv.slice(2),
-    join(import.meta.dir, ".."),
-  );
-  process.stdout.write(stdout);
-  process.stderr.write(stderr);
-  process.exitCode = code;
-}
+if (import.meta.main)
+  await runEntry(fileSizeRefusal, () => {
+    const { stdout, stderr, code } = runFileSizeCheck(
+      process.argv.slice(2),
+      join(import.meta.dir, ".."),
+    );
+    process.stdout.write(stdout);
+    process.stderr.write(stderr);
+    return code;
+  });

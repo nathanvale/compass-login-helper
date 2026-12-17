@@ -1,4 +1,5 @@
 import { constants } from "node:os";
+import { runEntry } from "./refusal-entry.ts";
 
 const check = "quality:fallow";
 const maxReportBytes = 64 * 1024 * 1024;
@@ -61,15 +62,22 @@ async function runFallow(root: string, env: Env): Promise<FallowRun> {
   }
 }
 
-if (import.meta.main) {
-  const run = await runFallow(process.cwd(), process.env);
-  if (run.code !== 0) {
-    await Bun.write(Bun.stdout, run.report);
-    if (run.truncated)
-      await Bun.write(
-        Bun.stderr,
-        `${check}: the report passed ${maxReportBytes} bytes and was cut. Repair: run bun run ${check} for the whole report.\n`,
-      );
-  }
-  process.exitCode = run.code;
-}
+if (import.meta.main)
+  await runEntry(
+    {
+      check,
+      repair: `run bun run ${check} again from the repository root; if the same error returns, check what holds or closes Fallow's standard output pipe.`,
+    },
+    async () => {
+      const run = await runFallow(process.cwd(), process.env);
+      if (run.code !== 0) {
+        await Bun.write(Bun.stdout, run.report);
+        if (run.truncated)
+          await Bun.write(
+            Bun.stderr,
+            `${check}: the report passed ${maxReportBytes} bytes and was cut. Repair: run bun run ${check} for the whole report.\n`,
+          );
+      }
+      return run.code;
+    },
+  );

@@ -1,6 +1,7 @@
 import { writeSync } from "node:fs";
 import { userInfo } from "node:os";
 import { contractFor } from "agent-cli-kernel";
+import { runEntry } from "../scripts/refusal-entry.ts";
 import { commands } from "./commands.ts";
 import { credentialLoader } from "./credentials.ts";
 import { securityKeychainAdapter } from "./keychain.ts";
@@ -60,7 +61,7 @@ function defaultRepeatSignal(signal: HelperSignal): void {
   process.kill(process.pid, signal);
 }
 
-if (import.meta.main) {
+async function main(): Promise<number> {
   const expectedAclPrincipal = defaultExpectedAclPrincipal();
   const host: HelperHost = {
     configPath: readRootLoginConfigPath(process.env),
@@ -73,5 +74,15 @@ if (import.meta.main) {
     registerSignals: registerProcessSignals,
     onRepeatSignal: defaultRepeatSignal,
   };
-  process.exitCode = await runLoginHelper(process.argv.slice(2), host);
+  return await runLoginHelper(process.argv.slice(2), host);
 }
+
+if (import.meta.main)
+  await runEntry(
+    {
+      check: "compass-login-helper",
+      repair:
+        "check the login config path and environment, then run compass-login-helper --help.",
+    },
+    main,
+  );

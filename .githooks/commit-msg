@@ -1,0 +1,2 @@
+#!/bin/sh
+exec bun run --silent check:commit-labels --message-file "$1" >/dev/null
